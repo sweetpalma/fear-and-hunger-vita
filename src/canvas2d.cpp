@@ -13,6 +13,10 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 
+#ifdef USE_LIBPNG
+#include <png.h>
+#endif
+
 namespace {
 
 struct FontData {
@@ -103,11 +107,89 @@ void Canvas2D::resize(int w, int h) {
     ++version_;
 }
 
+#ifdef USE_LIBPNG
+namespace {
+struct PngMemReader {
+    const uint8_t* data;
+    size_t size;
+    size_t pos;
+};
+
+void png_read_mem(png_structp png_ptr, png_bytep out, png_size_t len) {
+    auto* r = static_cast<PngMemReader*>(png_get_io_ptr(png_ptr));
+    if (r->pos + len > r->size) {
+        png_error(png_ptr, "EOF in PNG memory stream");
+        return;
+    }
+    std::memcpy(out, r->data + r->pos, len);
+    r->pos += len;
+}
+
+bool decode_png_libpng(const uint8_t* data, size_t size, int& out_w, int& out_h, std::vector<uint8_t>& out_rgba) {
+    if (size < 8 || png_sig_cmp(data, 0, 8) != 0) return false;
+
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png) return false;
+    png_infop info = png_create_info_struct(png);
+    if (!info) {
+        png_destroy_read_struct(&png, nullptr, nullptr);
+        return false;
+    }
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        return false;
+    }
+
+    PngMemReader reader{data, size, 0};
+    png_set_read_fn(png, &reader, png_read_mem);
+    png_read_info(png, info);
+
+    png_uint_32 w = png_get_image_width(png, info);
+    png_uint_32 h = png_get_image_height(png, info);
+    png_byte color_type = png_get_color_type(png, info);
+    png_byte bit_depth = png_get_bit_depth(png, info);
+
+    if (bit_depth == 16) png_set_strip_16(png);
+    if (color_type == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+    if (color_type == PNG_COLOR_TYPE_GRAY && bit_depth < 8) png_set_expand_gray_1_2_4_to_8(png);
+    if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
+    if (color_type == PNG_COLOR_TYPE_RGB || color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_PALETTE) {
+        png_set_filler(png, 0xFF, PNG_FILLER_AFTER);
+    }
+    if (color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA) {
+        png_set_gray_to_rgb(png);
+    }
+
+    png_read_update_info(png, info);
+
+    out_w = static_cast<int>(w);
+    out_h = static_cast<int>(h);
+    out_rgba.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+    std::vector<png_bytep> rows(h);
+    for (png_uint_32 y = 0; y < h; ++y) {
+        rows[y] = out_rgba.data() + static_cast<size_t>(y) * w * 4;
+    }
+    png_read_image(png, rows.data());
+    png_destroy_read_struct(&png, &info, nullptr);
+    return true;
+}
+} // namespace
+#endif
+
 bool Canvas2D::load_from_image_file(const std::string& full_path) {
     std::vector<uint8_t> bytes;
     if (!platform::read_file_bytes(full_path, bytes)) {
         return false;
     }
+#ifdef USE_LIBPNG
+    int pw = 0, ph = 0;
+    if (decode_png_libpng(bytes.data(), bytes.size(), pw, ph, pixels_)) {
+        width_ = pw;
+        height_ = ph;
+        ++version_;
+        return true;
+    }
+#endif
     int w = 0, h = 0, ch = 0;
     unsigned char* img = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &ch, 4);
     if (!img) {
@@ -353,9 +435,25 @@ void Canvas2D::fill_rect(float x, float y, float w, float h) {
     int y1 = std::min(height_, static_cast<int>(std::ceil(y + h)));
 
     if (!state_.use_fill_gradient) {
-        for (int py = y0; py < y1; ++py) {
-            for (int px = x0; px < x1; ++px) {
-                blend_pixel(px, py, state_.fill_color);
+        // Fast path: opaque solid fill without clip
+        if (!state_.has_clip &&
+            (state_.composite == CompositeOp::Copy ||
+             (state_.composite == CompositeOp::SourceOver && state_.fill_color.a == 255 && state_.global_alpha >= 0.999f))) {
+            uint8_t a8 = (state_.composite == CompositeOp::Copy)
+                ? clamp_u8(static_cast<int>(state_.fill_color.a * state_.global_alpha + 0.5f))
+                : 255;
+            uint8_t px4[4] = {state_.fill_color.r, state_.fill_color.g, state_.fill_color.b, a8};
+            uint32_t packed = 0;
+            std::memcpy(&packed, px4, 4);
+            for (int py = y0; py < y1; ++py) {
+                uint32_t* row = reinterpret_cast<uint32_t*>(&pixels_[(static_cast<size_t>(py) * width_ + x0) * 4]);
+                for (int n = 0; n < x1 - x0; ++n) row[n] = packed;
+            }
+        } else {
+            for (int py = y0; py < y1; ++py) {
+                for (int px = x0; px < x1; ++px) {
+                    blend_pixel(px, py, state_.fill_color);
+                }
             }
         }
     } else {
@@ -403,18 +501,31 @@ void Canvas2D::fill_circle(float cx, float cy, float radius) {
     int y1 = std::min(height_, static_cast<int>(std::ceil(cy + radius)));
     float r2 = radius * radius;
     const auto& g = state_.fill_gradient;
+
+    // Precompute a 256-entry gradient LUT when using radial gradient (eliminates per-pixel stop search)
+    RGBA lut[256];
+    float inv_span = 0.0f;
+    if (state_.use_fill_gradient) {
+        float span = g.r1 - g.r0;
+        inv_span = span > 1e-6f ? (255.0f / span) : 0.0f;
+        for (int i = 0; i < 256; ++i) {
+            lut[i] = g.sample(i / 255.0f);
+        }
+    }
+
     for (int py = y0; py < y1; ++py) {
+        float dy = py + 0.5f - cy;
+        float dy2 = dy * dy;
         for (int px = x0; px < x1; ++px) {
             float dx = px + 0.5f - cx;
-            float dy = py + 0.5f - cy;
-            float d2 = dx * dx + dy * dy;
+            float d2 = dx * dx + dy2;
             if (d2 <= r2) {
                 RGBA c = state_.fill_color;
                 if (state_.use_fill_gradient) {
-                    float dist = std::sqrt(d2);
-                    float span = g.r1 - g.r0;
-                    float t = span > 1e-6f ? (dist - g.r0) / span : 1.0f;
-                    c = g.sample(std::max(0.0f, std::min(1.0f, t)));
+                    int idx = static_cast<int>((std::sqrt(d2) - g.r0) * inv_span);
+                    if (idx < 0) idx = 0;
+                    else if (idx > 255) idx = 255;
+                    c = lut[idx];
                 }
                 blend_pixel(px, py, c);
             }
@@ -432,11 +543,54 @@ void Canvas2D::draw_image(const Canvas2D& src,
     int y0 = std::max(0, static_cast<int>(std::floor(dy)));
     int x1 = std::min(width_, static_cast<int>(std::ceil(dx + dw)));
     int y1 = std::min(height_, static_cast<int>(std::ceil(dy + dh)));
+    if (x0 >= x1 || y0 >= y1) return;
+
+    // Fast integer path for 1:1 unclipped SourceOver / Copy blits (covers 95% of Tilemap & Window blits)
+    bool is_1to1 = (std::abs(sw - dw) < 0.01f && std::abs(sh - dh) < 0.01f);
+    if (is_1to1 && !state_.has_clip && state_.global_alpha >= 0.999f &&
+        (state_.composite == CompositeOp::SourceOver || state_.composite == CompositeOp::Copy)) {
+        int off_x = static_cast<int>(std::floor(sx)) - static_cast<int>(std::floor(dx));
+        int off_y = static_cast<int>(std::floor(sy)) - static_cast<int>(std::floor(dy));
+        int rx0 = std::max(x0, -off_x);
+        int ry0 = std::max(y0, -off_y);
+        int rx1 = std::min(x1, src.width_ - off_x);
+        int ry1 = std::min(y1, src.height_ - off_y);
+        if (rx0 < rx1 && ry0 < ry1) {
+            int span = rx1 - rx0;
+            if (state_.composite == CompositeOp::Copy) {
+                for (int py = ry0; py < ry1; ++py) {
+                    const uint8_t* sp = &src.pixels_[(static_cast<size_t>(py + off_y) * src.width_ + (rx0 + off_x)) * 4];
+                    uint8_t* dp = &pixels_[(static_cast<size_t>(py) * width_ + rx0) * 4];
+                    std::memcpy(dp, sp, static_cast<size_t>(span) * 4);
+                }
+            } else {
+                for (int py = ry0; py < ry1; ++py) {
+                    const uint8_t* sp = &src.pixels_[(static_cast<size_t>(py + off_y) * src.width_ + (rx0 + off_x)) * 4];
+                    uint8_t* dp = &pixels_[(static_cast<size_t>(py) * width_ + rx0) * 4];
+                    for (int n = 0; n < span; ++n, sp += 4, dp += 4) {
+                        uint32_t sa = sp[3];
+                        if (sa == 0) continue;
+                        if (sa == 255) {
+                            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = 255;
+                        } else {
+                            uint32_t inv = 255 - sa;
+                            uint32_t out_a = sa + ((dp[3] * inv) >> 8);
+                            dp[0] = static_cast<uint8_t>((sp[0] * sa + dp[0] * inv) >> 8);
+                            dp[1] = static_cast<uint8_t>((sp[1] * sa + dp[1] * inv) >> 8);
+                            dp[2] = static_cast<uint8_t>((sp[2] * sa + dp[2] * inv) >> 8);
+                            dp[3] = static_cast<uint8_t>(out_a > 255 ? 255 : out_a);
+                        }
+                    }
+                }
+            }
+            ++version_;
+            return;
+        }
+    }
 
     float scale_x = sw / dw;
     float scale_y = sh / dh;
 
-    // Fast path for 1:1 SourceOver/Copy blit
     for (int py = y0; py < y1; ++py) {
         int src_y = static_cast<int>(std::floor(sy + (py - dy) * scale_y));
         if (src_y < 0 || src_y >= src.height_) continue;

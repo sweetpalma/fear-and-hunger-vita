@@ -6,9 +6,8 @@
 #include <cmath>
 #include <cstring>
 
-extern "C" {
-int stb_vorbis_decode_memory(const unsigned char* mem, int len, int* channels, int* sample_rate, short** output);
-}
+#define STB_VORBIS_HEADER_ONLY
+#include "stb_vorbis.c"
 
 AudioEngine::~AudioEngine() {
     shutdown();
@@ -36,9 +35,17 @@ bool AudioEngine::init(bool headless) {
         platform::log_error("SDL_OpenAudioDevice failed: %s", SDL_GetError());
         return false;
     }
+    scratch_.resize(4096 * 2);
     SDL_PauseAudioDevice(dev_id_, 0);
-    platform::log_info("Audio initialized (44100Hz stereo)");
+    platform::log_info("Audio initialized (44100Hz stereo streaming)");
     return true;
+}
+
+void AudioEngine::close_sound(Sound& s) {
+    if (s.vorbis) {
+        stb_vorbis_close(s.vorbis);
+        s.vorbis = nullptr;
+    }
 }
 
 void AudioEngine::shutdown() {
@@ -47,6 +54,7 @@ void AudioEngine::shutdown() {
         dev_id_ = 0;
     }
     std::lock_guard<std::mutex> lock(mu_);
+    for (auto& kv : sounds_) close_sound(kv.second);
     sounds_.clear();
 }
 
@@ -54,26 +62,48 @@ int AudioEngine::load(const std::string& full_path) {
     if (headless_) return next_id_++;
 
     std::vector<uint8_t> bytes;
-    if (!platform::read_file_bytes(full_path, bytes)) {
+    if (!platform::read_file_bytes(full_path, bytes) || bytes.empty()) {
         return 0;
     }
 
-    int ch = 0, sr = 0;
-    short* decoded = nullptr;
-    int frames = stb_vorbis_decode_memory(bytes.data(), static_cast<int>(bytes.size()), &ch, &sr, &decoded);
-    if (frames <= 0 || !decoded) {
+    int err = 0;
+    stb_vorbis* v = stb_vorbis_open_memory(bytes.data(), static_cast<int>(bytes.size()), &err, nullptr);
+    if (!v) {
+        platform::log_error("stb_vorbis_open_memory failed (%d) for %s", err, full_path.c_str());
         return 0;
     }
+    stb_vorbis_info info = stb_vorbis_get_info(v);
+    stb_vorbis_close(v);
 
     Sound s;
-    s.channels = ch;
-    s.sample_rate = sr;
-    s.pcm.assign(decoded, decoded + static_cast<size_t>(frames) * ch);
-    std::free(decoded);
+    s.ogg_data = std::move(bytes);
+    s.channels = info.channels > 0 ? info.channels : 2;
+    s.sample_rate = info.sample_rate > 0 ? static_cast<int>(info.sample_rate) : 44100;
 
+    // Re-open bound to s.ogg_data's final buffer address inside the map
     std::lock_guard<std::mutex> lock(mu_);
+    // Evict old stopped sounds if cache grows large (keeps Vita RAM tight)
+    if (sounds_.size() > 24) {
+        for (auto it = sounds_.begin(); it != sounds_.end(); ) {
+            if (!it->second.playing) {
+                close_sound(it->second);
+                it = sounds_.erase(it);
+                if (sounds_.size() <= 16) break;
+            } else {
+                ++it;
+            }
+        }
+    }
     int id = next_id_++;
-    sounds_[id] = std::move(s);
+    auto& stored = sounds_[id];
+    stored = std::move(s);
+    stored.vorbis = stb_vorbis_open_memory(stored.ogg_data.data(),
+                                           static_cast<int>(stored.ogg_data.size()),
+                                           &err, nullptr);
+    if (!stored.vorbis) {
+        sounds_.erase(id);
+        return 0;
+    }
     return id;
 }
 
@@ -81,13 +111,20 @@ void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
     if (headless_) return;
     std::lock_guard<std::mutex> lock(mu_);
     auto it = sounds_.find(id);
-    if (it == sounds_.end()) return;
+    if (it == sounds_.end() || !it->second.vorbis) return;
     auto& s = it->second;
     s.loop = loop;
     s.volume = std::max(0.0f, std::min(2.0f, volume));
     s.pitch = std::max(0.25f, std::min(4.0f, pitch));
     s.pan = std::max(-1.0f, std::min(1.0f, pan));
-    s.cursor = std::max(0.0, static_cast<double>(offset_sec) * s.sample_rate);
+    if (offset_sec > 0.01f) {
+        unsigned int target = static_cast<unsigned int>(offset_sec * s.sample_rate);
+        stb_vorbis_seek(s.vorbis, target);
+        s.played_frames = target;
+    } else {
+        stb_vorbis_seek_start(s.vorbis);
+        s.played_frames = 0;
+    }
     s.playing = true;
 }
 
@@ -111,7 +148,11 @@ void AudioEngine::update(int id, float volume, float pitch, float pan) {
 void AudioEngine::unload(int id) {
     if (headless_) return;
     std::lock_guard<std::mutex> lock(mu_);
-    sounds_.erase(id);
+    auto it = sounds_.find(id);
+    if (it != sounds_.end()) {
+        close_sound(it->second);
+        sounds_.erase(it);
+    }
 }
 
 float AudioEngine::get_position(int id) {
@@ -119,7 +160,7 @@ float AudioEngine::get_position(int id) {
     std::lock_guard<std::mutex> lock(mu_);
     auto it = sounds_.find(id);
     if (it == sounds_.end() || it->second.sample_rate <= 0) return 0.0f;
-    return static_cast<float>(it->second.cursor / it->second.sample_rate);
+    return static_cast<float>(it->second.played_frames) / static_cast<float>(it->second.sample_rate);
 }
 
 void AudioEngine::sdl_callback(void* userdata, uint8_t* stream, int len) {
@@ -130,43 +171,47 @@ void AudioEngine::sdl_callback(void* userdata, uint8_t* stream, int len) {
 
 void AudioEngine::mix(int16_t* out, int frames) {
     std::lock_guard<std::mutex> lock(mu_);
-    for (int f = 0; f < frames; ++f) {
-        float mix_l = 0.0f, mix_r = 0.0f;
-        for (auto& kv : sounds_) {
-            auto& s = kv.second;
-            if (!s.playing || s.pcm.empty()) continue;
-            size_t total_frames = s.pcm.size() / static_cast<size_t>(s.channels);
-            if (total_frames == 0) { s.playing = false; continue; }
+    if (static_cast<int>(scratch_.size()) < frames * 2) {
+        scratch_.resize(static_cast<size_t>(frames) * 2);
+    }
 
-            size_t idx = static_cast<size_t>(s.cursor);
-            if (idx >= total_frames) {
+    std::vector<float> acc(static_cast<size_t>(frames) * 2, 0.0f);
+
+    for (auto& kv : sounds_) {
+        auto& s = kv.second;
+        if (!s.playing || !s.vorbis) continue;
+
+        int decoded_total = 0;
+        while (decoded_total < frames) {
+            int want = frames - decoded_total;
+            int got = stb_vorbis_get_samples_short_interleaved(
+                s.vorbis, 2, scratch_.data() + decoded_total * 2, want * 2);
+            if (got <= 0) {
                 if (s.loop) {
-                    s.cursor = std::fmod(s.cursor, static_cast<double>(total_frames));
-                    idx = static_cast<size_t>(s.cursor);
+                    stb_vorbis_seek_start(s.vorbis);
+                    s.played_frames = 0;
+                    got = stb_vorbis_get_samples_short_interleaved(
+                        s.vorbis, 2, scratch_.data() + decoded_total * 2, want * 2);
+                    if (got <= 0) { s.playing = false; break; }
                 } else {
                     s.playing = false;
-                    continue;
+                    break;
                 }
             }
-
-            float l = 0.0f, r = 0.0f;
-            if (s.channels == 1) {
-                l = r = s.pcm[idx] / 32768.0f;
-            } else {
-                l = s.pcm[idx * 2] / 32768.0f;
-                r = s.pcm[idx * 2 + 1] / 32768.0f;
-            }
-
-            float gain_l = s.volume * std::min(1.0f, 1.0f - s.pan);
-            float gain_r = s.volume * std::min(1.0f, 1.0f + s.pan);
-            mix_l += l * gain_l;
-            mix_r += r * gain_r;
-
-            s.cursor += (static_cast<double>(s.sample_rate) / 44100.0) * s.pitch;
+            decoded_total += got;
+            s.played_frames += static_cast<uint64_t>(got);
         }
-        mix_l = std::max(-1.0f, std::min(1.0f, mix_l));
-        mix_r = std::max(-1.0f, std::min(1.0f, mix_r));
-        out[f * 2 + 0] = static_cast<int16_t>(mix_l * 32767.0f);
-        out[f * 2 + 1] = static_cast<int16_t>(mix_r * 32767.0f);
+
+        float gain_l = s.volume * std::min(1.0f, 1.0f - s.pan);
+        float gain_r = s.volume * std::min(1.0f, 1.0f + s.pan);
+        for (int i = 0; i < decoded_total; ++i) {
+            acc[i * 2 + 0] += (scratch_[i * 2 + 0] / 32768.0f) * gain_l;
+            acc[i * 2 + 1] += (scratch_[i * 2 + 1] / 32768.0f) * gain_r;
+        }
+    }
+
+    for (int i = 0; i < frames * 2; ++i) {
+        float v = std::max(-1.0f, std::min(1.0f, acc[i]));
+        out[i] = static_cast<int16_t>(v * 32767.0f);
     }
 }

@@ -6,6 +6,8 @@
 #include <unordered_map>
 #include <vector>
 
+struct stb_vorbis;
+
 class AudioEngine {
 public:
     AudioEngine() = default;
@@ -23,12 +25,13 @@ public:
 
 private:
     struct Sound {
-        std::vector<int16_t> pcm; // stereo 44100Hz interleaved
+        std::vector<uint8_t> ogg_data; // compressed OGG stays small (~1-8 MB vs ~45-90 MB PCM)
+        stb_vorbis* vorbis = nullptr;
         int channels = 2;
         int sample_rate = 44100;
         bool playing = false;
         bool loop = false;
-        double cursor = 0.0; // in frames
+        uint64_t played_frames = 0;
         float volume = 1.0f;
         float pitch = 1.0f;
         float pan = 0.0f;
@@ -36,10 +39,12 @@ private:
 
     static void sdl_callback(void* userdata, uint8_t* stream, int len);
     void mix(int16_t* out, int frames);
+    void close_sound(Sound& s);
 
     bool headless_ = false;
     uint32_t dev_id_ = 0;
     int next_id_ = 1;
     std::mutex mu_;
     std::unordered_map<int, Sound> sounds_;
+    std::vector<int16_t> scratch_;
 };

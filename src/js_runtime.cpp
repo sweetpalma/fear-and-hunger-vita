@@ -2,9 +2,47 @@
 #include "platform.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
+#ifdef PLATFORM_VITA
+#include <psp2/kernel/rng.h>
+#endif
+
 namespace {
+
+JSClassID g_canvas_handle_class_id = 0;
+
+struct CanvasHandleOpaque {
+    JsRuntime* rt;
+    int id;
+};
+
+void canvas_handle_finalizer(JSRuntime*, JSValue val) {
+    auto* h = static_cast<CanvasHandleOpaque*>(JS_GetOpaque(val, g_canvas_handle_class_id));
+    if (h) {
+        if (h->rt && h->id > 0) {
+            h->rt->destroy_canvas(h->id);
+        }
+        delete h;
+    }
+}
+
+JSClassDef g_canvas_handle_class_def = {
+    "CanvasHandle",
+    canvas_handle_finalizer,
+    nullptr,
+    nullptr,
+    nullptr
+};
+
+JSValue make_canvas_handle(JSContext* ctx, JsRuntime* self, int id) {
+    JSValue obj = JS_NewObjectClass(ctx, g_canvas_handle_class_id);
+    if (!JS_IsException(obj)) {
+        JS_SetOpaque(obj, new CanvasHandleOpaque{self, id});
+    }
+    return obj;
+}
 
 JsRuntime* get_self(JSContext* ctx) {
     return static_cast<JsRuntime*>(JS_GetContextOpaque(ctx));
@@ -54,6 +92,30 @@ JSValue js_native_error(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
 // --- Time & Paths ---
 JSValue js_native_now(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     return JS_NewFloat64(ctx, platform::now_ms());
+}
+
+JSValue js_native_mem_mb(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    JSMemoryUsage s{};
+    JS_ComputeMemoryUsage(JS_GetRuntime(ctx), &s);
+    return JS_NewFloat64(ctx, static_cast<double>(s.malloc_size) / (1024.0 * 1024.0));
+}
+
+JSValue js_native_gc(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    JS_RunGC(JS_GetRuntime(ctx));
+    return JS_UNDEFINED;
+}
+
+JSValue js_native_canvas_stats(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    auto* self = get_self(ctx);
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "count", JS_NewInt32(ctx, static_cast<int32_t>(self->canvas_count())));
+    JS_SetPropertyStr(ctx, obj, "mb", JS_NewFloat64(ctx, static_cast<double>(self->canvas_bytes()) / (1024.0 * 1024.0)));
+    return obj;
+}
+
+JSValue js_canvas_create_handle(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    int id = argc >= 1 ? js_to_i32(ctx, argv[0], 0) : 0;
+    return make_canvas_handle(ctx, get_self(ctx), id);
 }
 
 JSValue js_native_game_dir(JSContext* ctx, JSValueConst, int, JSValueConst*) {
@@ -129,13 +191,19 @@ JSValue js_canvas_resize(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
 
 JSValue js_canvas_load_image(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 1) return JS_NULL;
-    std::string full = platform::resolve_game_path(js_to_str(ctx, argv[0]));
+    std::string rel = js_to_str(ctx, argv[0]);
+    std::string full = platform::resolve_game_path(rel);
+    double t0 = platform::now_ms();
     auto* self = get_self(ctx);
     int id = self->create_canvas(0, 0);
     auto* c = self->get_canvas(id);
     if (!c || !c->load_from_image_file(full)) {
         self->destroy_canvas(id);
         return JS_NULL;
+    }
+    double dt = platform::now_ms() - t0;
+    if (dt > 150.0) {
+        platform::log_info("Slow image load: %s (%dx%d) took %.0f ms", rel.c_str(), c->width(), c->height(), dt);
     }
     JSValue res = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, res, "id", JS_NewInt32(ctx, id));
@@ -434,26 +502,53 @@ JsRuntime::~JsRuntime() {
     shutdown();
 }
 
-bool JsRuntime::init() {
-    rt_ = JS_NewRuntime();
-    if (!rt_) return false;
+static int runtime_random_bytes(void*, uint8_t* buf, size_t len) {
 #ifdef PLATFORM_VITA
-    JS_SetMemoryLimit(rt_, 128 * 1024 * 1024); // 128 MB JS heap cap inside 180 MB newlib heap
+    while (len > 0) {
+        size_t chunk = len > 64 ? 64 : len;
+        if (sceKernelGetRandomNumber(buf, chunk) < 0) {
+            for (size_t i = 0; i < chunk; ++i) buf[i] = static_cast<uint8_t>(std::rand() & 0xFF);
+        }
+        buf += chunk;
+        len -= chunk;
+    }
+#else
+    for (size_t i = 0; i < len; ++i) buf[i] = static_cast<uint8_t>(std::rand() & 0xFF);
+#endif
+    return 0;
+}
+
+bool JsRuntime::init() {
+    JSRuntimeOptions opts{};
+    opts.version = JS_RUNTIME_OPTIONS_VERSION;
+    opts.random_bytes = runtime_random_bytes;
+    rt_ = JS_NewRuntime3(&opts);
+    if (!rt_) {
+        platform::log_error("JS_NewRuntime3 returned NULL");
+        return false;
+    }
+#ifdef PLATFORM_VITA
+    JS_SetMemoryLimit(rt_, 150 * 1024 * 1024); // 150 MB JS heap cap inside 180 MB newlib heap
 #else
     JS_SetMemoryLimit(rt_, 512 * 1024 * 1024);
 #endif
     JS_SetMaxStackSize(rt_, 1536 * 1024); // 1.5 MB JS stack (safe inside 4 MB Vita main thread stack)
 
     ctx_ = JS_NewContext(rt_);
-    if (!ctx_) return false;
+    if (!ctx_) {
+        platform::log_error("JS_NewContext returned NULL");
+        return false;
+    }
     JS_SetContextOpaque(ctx_, this);
+
+    JS_NewClassID(rt_, &g_canvas_handle_class_id);
+    JS_NewClass(rt_, g_canvas_handle_class_id, &g_canvas_handle_class_def);
 
     install_native_bindings();
     return true;
 }
 
 void JsRuntime::shutdown() {
-    canvases_.clear();
     if (ctx_) {
         JS_FreeContext(ctx_);
         ctx_ = nullptr;
@@ -462,6 +557,7 @@ void JsRuntime::shutdown() {
         JS_FreeRuntime(rt_);
         rt_ = nullptr;
     }
+    canvases_.clear();
 }
 
 void JsRuntime::install_native_bindings() {
@@ -475,6 +571,10 @@ void JsRuntime::install_native_bindings() {
     bind("log", js_native_log, 1);
     bind("error", js_native_error, 1);
     bind("now", js_native_now, 0);
+    bind("memUsageMB", js_native_mem_mb, 0);
+    bind("gc", js_native_gc, 0);
+    bind("canvasStats", js_native_canvas_stats, 0);
+    bind("canvasCreateHandle", js_canvas_create_handle, 1);
     bind("gameDir", js_native_game_dir, 0);
     bind("saveDir", js_native_save_dir, 0);
     bind("readText", js_native_read_text, 1);
@@ -618,4 +718,14 @@ Canvas2D* JsRuntime::get_canvas(int id) {
 void JsRuntime::destroy_canvas(int id) {
     renderer_.release_texture(id);
     canvases_.erase(id);
+}
+
+size_t JsRuntime::canvas_bytes() const {
+    size_t total = 0;
+    for (const auto& kv : canvases_) {
+        if (kv.second) {
+            total += static_cast<size_t>(kv.second->width()) * static_cast<size_t>(kv.second->height()) * 4;
+        }
+    }
+    return total;
 }

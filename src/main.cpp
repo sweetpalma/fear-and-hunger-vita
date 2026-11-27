@@ -10,6 +10,7 @@
 #include <vector>
 
 #ifdef PLATFORM_VITA
+#include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
 // Vita default main thread stack is only 256 KB (too small for QuickJS parsing/eval).
 // Reserve 4 MB stack and 180 MB newlib heap (leaving ~80+ MB for GXM/SDL2 VRAM/system).
@@ -113,7 +114,12 @@ int main(int argc, char** argv) {
     }
 
     AudioEngine audio;
+#ifdef PLATFORM_VITA
+    // Temporarily disable audio on PS Vita to isolate graphics/gameplay first
+    audio.init(true);
+#else
     audio.init(headless);
+#endif
 
     JsRuntime js(renderer, audio);
     if (!js.init()) {
@@ -167,7 +173,27 @@ int main(int argc, char** argv) {
     bool running = true;
     int frame = 0;
     double virtual_ms = platform::now_ms();
+    double last_fps_ms = platform::now_ms();
     bool stick_left = false, stick_right = false, stick_up = false, stick_down = false;
+
+#ifdef PLATFORM_VITA
+    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    uint32_t prev_vita_btns = 0;
+    struct VitaBtnMap { uint32_t mask; int keycode; };
+    const VitaBtnMap vita_map[] = {
+        { SCE_CTRL_CROSS,    90 }, // Z (OK)
+        { SCE_CTRL_CIRCLE,   88 }, // X (Cancel)
+        { SCE_CTRL_SQUARE,   16 }, // Shift (Dash)
+        { SCE_CTRL_TRIANGLE, 27 }, // Esc (Menu)
+        { SCE_CTRL_START,    27 }, // Esc (Menu)
+        { SCE_CTRL_LTRIGGER, 33 }, // PageUp
+        { SCE_CTRL_RTRIGGER, 34 }, // PageDown
+        { SCE_CTRL_UP,       38 },
+        { SCE_CTRL_DOWN,     40 },
+        { SCE_CTRL_LEFT,     37 },
+        { SCE_CTRL_RIGHT,    39 },
+    };
+#endif
 
     while (running) {
         if (!headless) {
@@ -206,8 +232,50 @@ int main(int argc, char** argv) {
                     js.dispatch_pointer("mouseup", ev.button.x, ev.button.y);
                 }
             }
-            js.tick_frame(platform::now_ms());
-            SDL_Delay(16);
+#ifdef PLATFORM_VITA
+            SceCtrlData cdata{};
+            if (sceCtrlPeekBufferPositive(0, &cdata, 1) >= 0) {
+                uint32_t cur = cdata.buttons;
+                uint32_t changed = cur ^ prev_vita_btns;
+                for (const auto& m : vita_map) {
+                    if (changed & m.mask) {
+                        js.dispatch_key((cur & m.mask) != 0, m.keycode);
+                    }
+                }
+                prev_vita_btns = cur;
+
+                // Left analog stick (0..255, center 128)
+                bool l = cdata.lx < 80;
+                bool r = cdata.lx > 176;
+                bool u = cdata.ly < 80;
+                bool d = cdata.ly > 176;
+                if (l != stick_left) { stick_left = l; js.dispatch_key(l, 37); }
+                if (r != stick_right) { stick_right = r; js.dispatch_key(r, 39); }
+                if (u != stick_up) { stick_up = u; js.dispatch_key(u, 38); }
+                if (d != stick_down) { stick_down = d; js.dispatch_key(d, 40); }
+            }
+#endif
+            double tnow = platform::now_ms();
+            if (frame < 5) {
+                platform::log_info("MainLoop tick #%d start (t=%.1f ms)", frame, tnow);
+            }
+            js.tick_frame(tnow);
+            double frame_dt = platform::now_ms() - tnow;
+            if (frame < 5) {
+                platform::log_info("MainLoop tick #%d end (dt=%.1f ms)", frame, frame_dt);
+            }
+            if (frame > 0 && (frame % 60) == 0) {
+                double dt = (tnow - last_fps_ms) / 1000.0;
+                double fps = dt > 0.0 ? (60.0 / dt) : 0.0;
+                platform::log_info("Heartbeat: frame=%d fps=%.1f", frame, fps);
+                last_fps_ms = tnow;
+            }
+            // Pace to ~60 FPS when running faster than 16.6ms/frame
+            if (frame_dt < 16.0) {
+                SDL_Delay(static_cast<uint32_t>(16.0 - frame_dt));
+            } else {
+                SDL_Delay(1);
+            }
         } else {
             virtual_ms += 16.6667;
             js.tick_frame(virtual_ms);

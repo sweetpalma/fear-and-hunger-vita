@@ -54,11 +54,15 @@ if(VITA)
     set(VITA_TITLEID  "FNHV00001")
     set(VITA_VERSION  "01.00")
 
-    target_compile_definitions(fear_and_hunger PRIVATE PLATFORM_VITA=1)
+    target_compile_definitions(fear_and_hunger PRIVATE PLATFORM_VITA=1 USE_LIBPNG=1)
+    target_compile_options(fear_and_hunger PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(fear_and_hunger PRIVATE -Wl,--gc-sections)
     find_package(SDL2 REQUIRED)
     target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIRS})
     target_link_libraries(fear_and_hunger PRIVATE
         ${SDL2_LIBRARIES}
+        png
+        z
         vitaGL
         vitashark
         SceShaccCgExt
@@ -93,6 +97,18 @@ else()
     if(NOT SDL2_INCLUDE_DIR OR NOT SDL2_LIBRARY)
         message(FATAL_ERROR "SDL2 not found. Install via brew install sdl2.")
     endif()
+    find_path(PNG_INCLUDE_DIR png.h
+        HINTS /opt/homebrew/include /usr/local/include /usr/include
+    )
+    find_library(PNG_LIBRARY png
+        HINTS /opt/homebrew/lib /usr/local/lib /usr/lib
+    )
     target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIR})
-    target_link_libraries(fear_and_hunger PRIVATE ${SDL2_LIBRARY} m pthread)
+    if(PNG_INCLUDE_DIR AND PNG_LIBRARY)
+        target_compile_definitions(fear_and_hunger PRIVATE USE_LIBPNG=1)
+        target_include_directories(fear_and_hunger PRIVATE ${PNG_INCLUDE_DIR})
+        target_link_libraries(fear_and_hunger PRIVATE ${SDL2_LIBRARY} ${PNG_LIBRARY} z m pthread)
+    else()
+        target_link_libraries(fear_and_hunger PRIVATE ${SDL2_LIBRARY} m pthread)
+    endif()
 endif()

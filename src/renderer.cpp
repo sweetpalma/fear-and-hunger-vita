@@ -28,6 +28,8 @@ bool Renderer::init(int logical_w, int logical_h, bool headless) {
     }
 
 #ifdef PLATFORM_VITA
+    // Prefer Vita's native GXM 2D renderer over vitaGL/OpenGLES for faster 2D texture uploads
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "vita_gxm");
     int win_w = 960;
     int win_h = 544;
     uint32_t win_flags = SDL_WINDOW_SHOWN;
@@ -55,7 +57,12 @@ bool Renderer::init(int logical_w, int logical_h, bool headless) {
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_RenderSetLogicalSize(sdl_renderer_, logical_w_, logical_h_);
     SDL_SetRenderDrawBlendMode(sdl_renderer_, SDL_BLENDMODE_BLEND);
-    platform::log_info("Renderer initialized (SDL2 %dx%d -> logical %dx%d)", win_w, win_h, logical_w_, logical_h_);
+    SDL_RendererInfo rinfo{};
+    SDL_GetRendererInfo(sdl_renderer_, &rinfo);
+    platform::log_info("Renderer initialized (SDL2 driver=%s %dx%d -> logical %dx%d, maxTex=%dx%d)",
+                       rinfo.name ? rinfo.name : "unknown",
+                       win_w, win_h, logical_w_, logical_h_,
+                       rinfo.max_texture_width, rinfo.max_texture_height);
     return true;
 }
 
@@ -111,9 +118,15 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
             SDL_DestroyTexture(entry.tex);
             vram_bytes_ = (vram_bytes_ >= entry.bytes) ? (vram_bytes_ - entry.bytes) : 0;
         }
+        if (tex_cache_.size() <= 5) {
+            platform::log_info("sync_texture: CreateTexture id=%d (%dx%d)", canvas_id, canvas.width(), canvas.height());
+        }
         entry.tex = SDL_CreateTexture(sdl_renderer_, SDL_PIXELFORMAT_ABGR8888,
                                       SDL_TEXTUREACCESS_STREAMING, canvas.width(), canvas.height());
-        if (!entry.tex) return nullptr;
+        if (!entry.tex) {
+            platform::log_error("SDL_CreateTexture(%dx%d) failed: %s", canvas.width(), canvas.height(), SDL_GetError());
+            return nullptr;
+        }
         entry.w = canvas.width();
         entry.h = canvas.height();
         entry.bytes = static_cast<size_t>(entry.w) * static_cast<size_t>(entry.h) * 4;
@@ -123,6 +136,9 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
     }
 
     if (entry.version != canvas.version()) {
+        if (tex_cache_.size() <= 5 && frame_num_ <= 4) {
+            platform::log_info("sync_texture: UpdateTexture id=%d (%dx%d)", canvas_id, canvas.width(), canvas.height());
+        }
         SDL_UpdateTexture(entry.tex, nullptr, canvas.pixels(), canvas.width() * 4);
         entry.version = canvas.version();
     }
@@ -266,6 +282,12 @@ void Renderer::draw_solid_rect(float x, float y, float w, float h, uint8_t r, ui
 
 void Renderer::end_frame() {
     if (!headless_ && sdl_renderer_) {
+        if (frame_num_ <= 5) {
+            platform::log_info("Renderer::end_frame #%u (cached textures=%u, vram=%.1f MB)",
+                               static_cast<unsigned>(frame_num_),
+                               static_cast<unsigned>(tex_cache_.size()),
+                               vram_bytes_ / (1024.0 * 1024.0));
+        }
         SDL_RenderPresent(sdl_renderer_);
     }
 }

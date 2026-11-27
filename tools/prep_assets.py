@@ -52,6 +52,56 @@ def patch_plugins_js(src_path: Path, dst_path: Path) -> None:
     print(f"  Patched plugins.js (disabled desktop plugins: {', '.join(disabled) or 'none'})")
 
 
+def split_large_databases(dst_root: Path) -> None:
+    """Split huge Troops.json (12.5MB) and CommonEvents.json (5.7MB) for on-demand loading on PS Vita."""
+    data_dir = dst_root / "data"
+
+    troops_path = data_dir / "Troops.json"
+    if troops_path.is_file():
+        troops = json.loads(troops_path.read_text(encoding="utf-8"))
+        troops_dir = data_dir / "troops"
+        troops_dir.mkdir(exist_ok=True)
+        for idx, item in enumerate(troops):
+            if item is not None:
+                (troops_dir / f"{idx}.json").write_text(
+                    json.dumps(item, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+        (data_dir / "Troops_meta.json").write_text(
+            json.dumps({"length": len(troops)}, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        troops_path.unlink()
+        print(f"  Split Troops.json -> {len(troops)} lazy troop files")
+
+    ce_path = data_dir / "CommonEvents.json"
+    if ce_path.is_file():
+        ces = json.loads(ce_path.read_text(encoding="utf-8"))
+        ce_dir = data_dir / "common_events"
+        ce_dir.mkdir(exist_ok=True)
+        meta = []
+        for idx, item in enumerate(ces):
+            if item is None:
+                meta.append(None)
+            else:
+                (ce_dir / f"{idx}.json").write_text(
+                    json.dumps(item.get("list", []), ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+                meta.append({
+                    "id": item.get("id", idx),
+                    "name": item.get("name", ""),
+                    "switchId": item.get("switchId", 1),
+                    "trigger": item.get("trigger", 0),
+                })
+        (data_dir / "CommonEvents_meta.json").write_text(
+            json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        ce_path.unlink()
+        print(f"  Split CommonEvents.json -> {len(ces)} lazy common event files")
+
+
 def pack_directory(src_dir: Path, pak_path: Path) -> None:
     """Pack all files under src_dir into a single FHPAK001 archive (zero CPU overhead on Vita)."""
     pak_path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,6 +223,8 @@ def main() -> int:
                         shutil.copy2(src_file, dst_file)
                 stats["copied"] += 1
                 stats["total_out_bytes"] += dst_file.stat().st_size
+
+    split_large_databases(dst_root)
 
     print(
         f"Done!\n"

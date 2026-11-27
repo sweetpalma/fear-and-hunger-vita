@@ -29,6 +29,8 @@ public:
     Canvas2D* get_canvas(int id);
     int create_canvas(int w, int h);
     void destroy_canvas(int id);
+    size_t canvas_count() const { return canvases_.size(); }
+    size_t canvas_bytes() const;
 
     Renderer& renderer() { return renderer_; }
     AudioEngine& audio() { return audio_; }
