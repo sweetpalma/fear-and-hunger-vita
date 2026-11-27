@@ -1,67 +1,67 @@
-# Fear & Hunger — QuickJS Native Runtime (macOS & PS Vita)
+# Fear & Hunger — PS Vita Port (Static Hermes AOT)
 
-A lightweight C++17 + **QuickJS** + **SDL2** runtime that executes RPG Maker MV (`rpg_*.js` + plugins) natively without Chromium/NW.js or `pixi.js`, targeting both **macOS** (for fast development/testing) and **PS Vita** (`.vpk` via VitaSDK).
+Native PS Vita (and macOS desktop) runtime for **Fear & Hunger** (RPG Maker MV v1.4.1), powered by **Static Hermes (`shermes`)** ahead-of-time JavaScript-to-C compilation + SDL2 / vitaGL.
 
-## Architecture
-- **JS Engine:** Embedded `quickjs-ng` (`third_party/quickjs`) running the game's original `rpg_*.js` scripts and active plugins, with a 160 MB heap cap on PS Vita.
-- **Native Canvas2D (`src/canvas2d.cpp`):** Software RGBA8888 surface using `stb_image` (PNG/JPG) and `stb_truetype` (`Eczar-Regular.ttf`), supporting gradients, compositing (`TerraxLighting`), and outlined text.
-- **Hardware 2D Renderer (`src/renderer.cpp`):** `SDL_Renderer` (Metal/OpenGL on macOS, `vitaGL` on PS Vita) with a 64 MB LRU VRAM texture cache to stay comfortably inside the Vita's 128 MB VRAM.
-- **Audio (`src/audio.cpp`):** `SDL_Audio` + `stb_vorbis` Ogg Vorbis mixer.
-- **JS/DOM/PIXI Shim (`src/shim/bootstrap.js`):** Minimal DOM, `XMLHttpRequest`, `localStorage`, `RegExp.$1..$9` polyfill (for Yanfly `YEP_*` plugins), and a native-backed `PIXI` v4 scene graph.
+All 55 JavaScript modules (browser/PIXI shim + RPG Maker MV core + all 46 enabled plugins) are compiled ahead-of-time to native C/ARMv7 and linked directly into `eboot.bin`.
+
+## Project Layout
+
+```text
+docker-compose.yml           # One-command asset packing & PS Vita VPK builds
+docker/
+  bundle.Dockerfile          # Minimal Alpine image to decrypt assets & build build/game.pak
+  hermes-vita.Dockerfile     # vitasdk + Static Hermes AOT cross-compile SDK (/opt/hermes-vita)
+src/
+  main.cpp                   # Entry point & SDL2/Vita input loop
+  platform.{h,cpp}           # Paths, logging, game.pak VFS
+  renderer.{h,cpp}           # SDL2 / vitaGL texture cache & quad renderer
+  canvas2d.{h,cpp}           # Software Canvas2D + stb_truetype text
+  audio.{h,cpp}              # stb_vorbis + SDL2 audio mixer
+  hermes/
+    runtime.{h,cpp}          # HermesRuntime lifecycle, AOT SHUnit loader, frame/input dispatch
+    bindings_*.cpp           # JSI __native bindings (fs, canvas, render, audio)
+    vita_compat/             # PS Vita OSCompat + minimal patch for facebook/hermes (static_h)
+  shim/
+    01_env.js .. 06_runtime_loop.js  # Modular browser/Canvas2D/PIXI/MV shim (AOT-compiled)
+tools/
+  js_compile.py              # Bundles src/shim + compiles all 55 JS units to C via shermes
+  js_patch.py                # Lexical eval() -> new Function() rewrites for Hermes
+  bundle.py                  # Decrypts data/game/www and packs build/game.pak
+  build_macos.sh             # Native macOS build script
+  setup_hermes_macos.sh      # Optional: builds local Static Hermes for native macOS dev
+third_party/
+  stb/                       # stb_image, stb_truetype, stb_vorbis
+```
+
+## Quick Start (Docker Compose)
+
+Place your legal copy of *Fear & Hunger* in `data/game/www/`, then:
+
+### 1. Pack `build/game.pak` (Alpine container, one-time)
+```bash
+docker compose run --rm bundle
+```
+
+### 2. Build `build/vita_sh/FearAndHunger.vpk`
+```bash
+docker compose run --rm vita
+```
+
+### 3. Build both in one command
+```bash
+docker compose up
+```
+
+### 4. Install on PS Vita
+1. Install `build/vita_sh/FearAndHunger.vpk` via VitaShell.
+2. Copy `build/game.pak` to `ux0:data/fearandhunger/game.pak`.
 
 ---
 
-## 1. Prepare Game Assets (Single-File `game.pak` Recommended for PS Vita)
-From your legally owned copy in `data/game/www/`, generate a clean, decrypted bundle and pack all ~2,811 files into a **single `build/game.pak` file** (leaves `data/game/` untouched):
-
+## Native macOS Playtesting (Optional)
+Docker targets Linux/PS Vita; if you want to run or debug natively on macOS:
 ```bash
-python3 tools/prep_assets.py --pack build/game.pak
+./tools/setup_hermes_macos.sh   # one-time
+./tools/build_macos.sh
+./build/macos_sh/fear_and_hunger --pak build/game.pak
 ```
-
-Packing into `game.pak` turns 2,811 small files into **1 single file** for fast USB/FTP transfer to the Vita and faster runtime loading with zero decompression overhead.
-
----
-
-## 2. Build & Run on macOS
-```bash
-cmake -S . -B build/macos \
-  -DCMAKE_MAKE_PROGRAM=/Library/Developer/CommandLineTools/usr/bin/make \
-  -DCMAKE_C_COMPILER=/Library/Developer/CommandLineTools/usr/bin/clang \
-  -DCMAKE_CXX_COMPILER=/Library/Developer/CommandLineTools/usr/bin/clang++ \
-  -DCMAKE_OSX_SYSROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk \
-  -DCMAKE_BUILD_TYPE=Release
-cmake --build build/macos -j8
-
-# Play interactively:
-./build/macos/fear_and_hunger
-
-# Or run a headless smoke test & capture a frame:
-./build/macos/fear_and_hunger --headless --frames 1150 --dump-frame build/title.bmp
-```
-
----
-
-## 3. Build for PS Vita (`.vpk`)
-Requires Docker running locally (pulls `vitasdk/vitasdk:latest`):
-
-```bash
-chmod +x tools/build_vita.sh
-./tools/build_vita.sh
-```
-
-Output: `build/vita/FearAndHunger.vpk`
-
-### Installing on PS Vita / Vita3K
-1. Install `build/vita/FearAndHunger.vpk` via VitaShell (or Vita3K).
-2. Copy the single file `build/game.pak` to `ux0:data/fearandhunger/game.pak` on your Vita (no need to copy the 2,800+ loose files!).
-3. Save data is written to `ux0:data/fearandhunger/save/`.
-
-### PS Vita Controls
-| Vita Button | RPG Maker MV Action |
-|---|---|
-| D-Pad | Move / Navigate |
-| Cross (×) | Confirm / Interact (`Z`) |
-| Circle (○) | Cancel / Back (`X`) |
-| Triangle (△) / Start | Menu (`Esc`) |
-| Square (□) | Dash (`Shift`) |
-| L / R | Page Up / Page Down |

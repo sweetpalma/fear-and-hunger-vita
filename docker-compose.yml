@@ -1,0 +1,23 @@
+services:
+  bundle:
+    build:
+      context: .
+      dockerfile: docker/bundle.Dockerfile
+    volumes:
+      - ./data:/work/data:ro
+      - ./build:/work/build
+
+  vita:
+    build:
+      context: .
+      dockerfile: docker/hermes-vita.Dockerfile
+    working_dir: /work
+    volumes:
+      - .:/work
+    command: >
+      bash -c "
+        python3 tools/js_compile.py &&
+        cmake -B build/vita_sh -DCMAKE_TOOLCHAIN_FILE=$${VITASDK}/share/vita.toolchain.cmake -DVITA=ON -DCMAKE_BUILD_TYPE=Release &&
+        cmake --build build/vita_sh -j$$(nproc) &&
+        ls -lh build/vita_sh/FearAndHunger.vpk
+      "

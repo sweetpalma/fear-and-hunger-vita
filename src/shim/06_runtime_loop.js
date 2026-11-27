@@ -1,0 +1,493 @@
+    // --- Frame Tick & Onload ---
+    global.__triggerOnload = function() {
+        // Lazy-load split Troops.json & CommonEvents.json to keep Vita RAM low (< 25 MB vs 130 MB)
+        if (typeof DataManager !== 'undefined') {
+            var _origLoadDataFile = DataManager.loadDataFile;
+            DataManager.loadDataFile = function(name, src) {
+                if (src === 'Troops.json' && __native.fileExists('data/Troops_meta.json')) {
+                    var meta = JSON.parse(__native.readText('data/Troops_meta.json'));
+                    var backing = new Array(meta.length);
+                    backing[0] = null;
+                    var cacheKeys = [];
+                    var cacheMap = {};
+                    global[name] = new Proxy(backing, {
+                        get: function(target, prop, receiver) {
+                            if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+                                var idx = parseInt(prop, 10);
+                                if (idx <= 0 || idx >= meta.length) return null;
+                                if (Object.prototype.hasOwnProperty.call(cacheMap, idx)) return cacheMap[idx];
+                                var raw = __native.readText('data/troops/' + idx + '.json');
+                                if (!raw) return null;
+                                var obj = JSON.parse(raw);
+                                cacheMap[idx] = obj;
+                                cacheKeys.push(idx);
+                                if (cacheKeys.length > 8) {
+                                    var evict = cacheKeys.shift();
+                                    delete cacheMap[evict];
+                                }
+                                return obj;
+                            }
+                            return Reflect.get(target, prop, receiver);
+                        }
+                    });
+                    DataManager.onLoad(global[name]);
+                    return;
+                }
+                if (src === 'CommonEvents.json' && __native.fileExists('data/CommonEvents_meta.json')) {
+                    var ceMeta = JSON.parse(__native.readText('data/CommonEvents_meta.json'));
+                    var ceCacheKeys = [];
+                    var ceCacheMap = {};
+                    var ceArr = new Array(ceMeta.length);
+                    for (var i = 0; i < ceMeta.length; i++) {
+                        if (!ceMeta[i]) {
+                            ceArr[i] = null;
+                        } else {
+                            (function(idx, stub) {
+                                Object.defineProperty(stub, 'list', {
+                                    enumerable: true,
+                                    configurable: true,
+                                    get: function() {
+                                        if (Object.prototype.hasOwnProperty.call(ceCacheMap, idx)) return ceCacheMap[idx];
+                                        var raw = __native.readText('data/common_events/' + idx + '.json');
+                                        var lst = raw ? JSON.parse(raw) : [];
+                                        ceCacheMap[idx] = lst;
+                                        ceCacheKeys.push(idx);
+                                        if (ceCacheKeys.length > 128) {
+                                            var evict = ceCacheKeys.shift();
+                                            delete ceCacheMap[evict];
+                                        }
+                                        return lst;
+                                    }
+                                });
+                                ceArr[idx] = stub;
+                            })(i, ceMeta[i]);
+                        }
+                    }
+                    global[name] = ceArr;
+                    DataManager.onLoad(global[name]);
+                    return;
+                }
+                return _origLoadDataFile.call(this, name, src);
+            };
+        }
+
+        if (typeof SceneManager !== 'undefined') {
+            var _origCatch = SceneManager.catchException;
+            SceneManager.catchException = function(e) {
+                console.error('SceneManager.catchException:', e && e.name, e && e.message);
+                if (e && e.stack) console.error(e.stack);
+                try { _origCatch.call(this, e); } catch (e2) {}
+            };
+            // Cap ImageCache to 4 MPix (~16 MB) on Vita and free both _baseTexture & _image canvases
+            if (typeof global.ImageCache === 'function') {
+                global.ImageCache.limit = 4 * 1000 * 1000;
+            }
+            function _evictNonSystemBitmaps() {
+                if (typeof ImageManager !== 'undefined' && ImageManager._imageCache && ImageManager._imageCache._items) {
+                    var items = ImageManager._imageCache._items;
+                    for (var k in items) {
+                        if (k.indexOf('img/system/') === -1) {
+                            var bmp = items[k] && items[k].bitmap;
+                            if (bmp) {
+                                try {
+                                    if (bmp.__baseTexture) bmp.__baseTexture.destroy();
+                                    if (bmp._image && bmp._image._id) {
+                                        __native.canvasDestroy(bmp._image._id);
+                                        bmp._image._id = 0;
+                                    }
+                                    if (bmp.__canvas && bmp.__canvas._id) {
+                                        __native.canvasDestroy(bmp.__canvas._id);
+                                        bmp.__canvas._id = 0;
+                                    }
+                                } catch (e) {}
+                            }
+                            delete items[k];
+                        }
+                    }
+                }
+            }
+            if (typeof global.Scene_Base === 'function' && global.Scene_Base.prototype.terminate) {
+                var _origTerminate = global.Scene_Base.prototype.terminate;
+                global.Scene_Base.prototype.terminate = function() {
+                    _origTerminate.call(this);
+                    _evictNonSystemBitmaps();
+                    __native.gc();
+                };
+            }
+            var _origGoto = SceneManager.goto;
+            SceneManager.goto = function(sceneClass) {
+                _evictNonSystemBitmaps();
+                __native.gc();
+                var cs = __native.canvasStats();
+                console.log('SceneManager.goto:', sceneClass && sceneClass.name,
+                    'JS heap:', __native.memUsageMB().toFixed(1), 'MB',
+                    'Canvases:', cs.count, '(' + cs.mb.toFixed(1) + ' MB)');
+                return _origGoto.call(this, sceneClass);
+            };
+            // Replace TDDP_FluidTimestep's 15x catch-up loop with 1 logic step per rendered frame
+            // and track update vs render milliseconds for Vita profiling.
+            var _perfFrames = 0, _perfUpdMs = 0, _perfRenMs = 0;
+            SceneManager.updateMain = function() {
+                var t0 = __native.now();
+                this.updateInputData();
+                this.changeScene();
+                this.updateScene();
+                var t1 = __native.now();
+                this.renderScene();
+                var t2 = __native.now();
+                _perfUpdMs += (t1 - t0);
+                _perfRenMs += (t2 - t1);
+                _perfFrames++;
+                if (_perfFrames >= 60) {
+                    var sname = (this._scene && this._scene.constructor) ? this._scene.constructor.name : '?';
+                    console.log('Perf (' + sname + '): update=' + (_perfUpdMs / _perfFrames).toFixed(1) +
+                        'ms render=' + (_perfRenMs / _perfFrames).toFixed(1) + 'ms');
+                    _perfFrames = 0; _perfUpdMs = 0; _perfRenMs = 0;
+                }
+                this.requestUpdate();
+            };
+        }
+
+        // --- Eliminate 73ms/frame Game_Map.refresh() storm on dense maps (Map001: 328 events) ---
+        // 1) Skip onChange/requestRefresh when a switch/variable is written with the SAME value.
+        // 2) Track which switchIds/variableIds changed and only refresh dependent events!
+        if (typeof global.Game_Switches === 'function' && typeof global.Game_Variables === 'function' && typeof global.Game_Map === 'function') {
+            var _dirtySwitches = [];
+            var _dirtyVars = [];
+            var _forceFullRefresh = true;
+
+            global.Game_Switches.prototype.setValue = function(switchId, value) {
+                if (switchId > 0 && switchId < $dataSystem.switches.length) {
+                    var b = !!value;
+                    if (!!this._data[switchId] === b) return;
+                    this._data[switchId] = b;
+                    _dirtySwitches.push(switchId);
+                    if (typeof $gameMap !== 'undefined' && $gameMap) $gameMap._needsRefresh = true;
+                }
+            };
+
+            global.Game_Variables.prototype.setValue = function(variableId, value) {
+                if (variableId > 0 && variableId < $dataSystem.variables.length) {
+                    if (typeof value === 'number') value = Math.floor(value);
+                    if (this._data[variableId] === value) return;
+                    this._data[variableId] = value;
+                    _dirtyVars.push(variableId);
+                    if (typeof $gameMap !== 'undefined' && $gameMap) $gameMap._needsRefresh = true;
+                }
+            };
+
+            var _origReqRefresh = global.Game_Map.prototype.requestRefresh;
+            global.Game_Map.prototype.requestRefresh = function(mapId) {
+                _forceFullRefresh = true;
+                return _origReqRefresh.call(this, mapId);
+            };
+
+            var _origSetupEvents = global.Game_Map.prototype.setupEvents;
+            global.Game_Map.prototype.setupEvents = function() {
+                _origSetupEvents.call(this);
+                _forceFullRefresh = true;
+                _dirtySwitches.length = 0;
+                _dirtyVars.length = 0;
+
+                // Cache filtered events() array (avoids allocating a 328-elem array dozens of times/frame)
+                var list = [];
+                var swDeps = {};
+                var varDeps = {};
+                for (var i = 0; i < this._events.length; i++) {
+                    var ev = this._events[i];
+                    if (!ev) continue;
+                    list.push(ev);
+                    var dataEv = ev.event();
+                    if (dataEv && dataEv.pages) {
+                        for (var p = 0; p < dataEv.pages.length; p++) {
+                            var c = dataEv.pages[p].conditions;
+                            if (!c) continue;
+                            if (c.switch1Valid) {
+                                if (!swDeps[c.switch1Id]) swDeps[c.switch1Id] = [];
+                                if (swDeps[c.switch1Id].indexOf(ev) === -1) swDeps[c.switch1Id].push(ev);
+                            }
+                            if (c.switch2Valid) {
+                                if (!swDeps[c.switch2Id]) swDeps[c.switch2Id] = [];
+                                if (swDeps[c.switch2Id].indexOf(ev) === -1) swDeps[c.switch2Id].push(ev);
+                            }
+                            if (c.variableValid) {
+                                if (!varDeps[c.variableId]) varDeps[c.variableId] = [];
+                                if (varDeps[c.variableId].indexOf(ev) === -1) varDeps[c.variableId].push(ev);
+                            }
+                        }
+                    }
+                }
+                var ceSwDeps = {};
+                for (var j = 0; j < this._commonEvents.length; j++) {
+                    var ce = this._commonEvents[j];
+                    var ceData = ce && ce.event();
+                    if (ceData && ceData.switchId) {
+                        if (!ceSwDeps[ceData.switchId]) ceSwDeps[ceData.switchId] = [];
+                        ceSwDeps[ceData.switchId].push(ce);
+                    }
+                }
+                this._vitaEventsList = list;
+                this._vitaSwDeps = swDeps;
+                this._vitaVarDeps = varDeps;
+                this._vitaCeSwDeps = ceSwDeps;
+            };
+
+            global.Game_Map.prototype.events = function() {
+                if (this._vitaEventsList) return this._vitaEventsList;
+                return this._events.filter(function(event) { return !!event; });
+            };
+
+            var _origMapRefresh = global.Game_Map.prototype.refresh;
+            global.Game_Map.prototype.refresh = function() {
+                if (_forceFullRefresh || !this._vitaSwDeps) {
+                    _forceFullRefresh = false;
+                    _dirtySwitches.length = 0;
+                    _dirtyVars.length = 0;
+                    return _origMapRefresh.call(this);
+                }
+                var refreshedAny = false;
+                for (var i = 0; i < _dirtySwitches.length; i++) {
+                    var sid = _dirtySwitches[i];
+                    var evs = this._vitaSwDeps[sid];
+                    if (evs) {
+                        for (var k = 0; k < evs.length; k++) { evs[k].refresh(); refreshedAny = true; }
+                    }
+                    var ces = this._vitaCeSwDeps[sid];
+                    if (ces) {
+                        for (var m = 0; m < ces.length; m++) ces[m].refresh();
+                    }
+                }
+                for (var j = 0; j < _dirtyVars.length; j++) {
+                    var vid = _dirtyVars[j];
+                    var vevs = this._vitaVarDeps[vid];
+                    if (vevs) {
+                        for (var n = 0; n < vevs.length; n++) { vevs[n].refresh(); refreshedAny = true; }
+                    }
+                }
+                _dirtySwitches.length = 0;
+                _dirtyVars.length = 0;
+                if (refreshedAny) this.refreshTileEvents();
+                this._needsRefresh = false;
+            };
+        }
+
+        // Fast-path empty Sprite_Picture updates (RPG Maker MV creates 100 Sprite_Picture objects per map!)
+        if (typeof global.Sprite_Picture === 'function') {
+            var _origSprPicUpdate = global.Sprite_Picture.prototype.update;
+            global.Sprite_Picture.prototype.update = function() {
+                var pic = (typeof $gameScreen !== 'undefined' && $gameScreen) ? $gameScreen.picture(this._pictureId) : null;
+                if (!pic && !this.visible) return;
+                _origSprPicUpdate.call(this);
+            };
+        }
+
+        // Tighter viewport culling + 30Hz animation throttle for idle Sprite_Character events
+        if (typeof global.Sprite_Character === 'function') {
+            var _origSprCharUpdate = global.Sprite_Character.prototype.update;
+            var _sprCharTick = 0;
+            global.Sprite_Character.prototype.update = function() {
+                var ch = this._character;
+                if (ch && ch instanceof global.Game_Event && this._vitaInited && typeof $gameMap !== 'undefined' && $gameMap) {
+                    var cx = $gameMap._displayX + 8.5;
+                    var cy = $gameMap._displayY + 6.5;
+                    var dx = ch._realX - cx;
+                    var dy = ch._realY - cy;
+                    if (dx < -10 || dx > 10 || dy < -8 || dy > 8) {
+                        this.visible = false;
+                        return;
+                    }
+                    // For stationary visible events, update screen X/Y every frame (smooth scrolling)
+                    // and full bitmap/frame/animation logic every 2nd frame.
+                    if (!ch.isMoving() && !ch.isJumping() && ((ch._eventId + (++_sprCharTick)) & 1) === 0) {
+                        this.x = ch.screenX();
+                        this.y = ch.screenY();
+                        return;
+                    }
+                }
+                this._vitaInited = true;
+                _origSprCharUpdate.call(this);
+            };
+        }
+
+        // Throttle Tilemap._sortChildren to every 8th frame (sorting 150-328 sprites in JS is expensive)
+        if (typeof global.Tilemap === 'function' && global.Tilemap.prototype._sortChildren) {
+            var _origSortChildren = global.Tilemap.prototype._sortChildren;
+            global.Tilemap.prototype._sortChildren = function() {
+                this._vitaSortTick = (this._vitaSortTick || 0) + 1;
+                if ((this._vitaSortTick & 7) === 1) {
+                    _origSortChildren.call(this);
+                }
+            };
+        }
+
+        // Distance-based throttling + detailed profiling for Game_Map.updateEvents
+        if (typeof global.Game_Map === 'function') {
+            var _vitaEvtFrame = 0;
+            var _evProf = { frames: 0, par: 0, near: 0, ce: 0, parCount: 0, nearCount: 0, topId: 0, topMs: 0 };
+            global.Game_Map.prototype.updateEvents = function() {
+                _vitaEvtFrame++;
+                var cx = this._displayX + 8.5;
+                var cy = this._displayY + 6.5;
+                var events = this.events();
+                var tPar = 0, tNear = 0, parCnt = 0, nearCnt = 0;
+                for (var i = 0; i < events.length; i++) {
+                    var ev = events[i];
+                    if (!ev) continue;
+                    var tr = ev._trigger;
+                    if (tr === 3) {
+                        var ts = __native.now();
+                        ev.update();
+                        var dt = __native.now() - ts;
+                        tPar += dt;
+                        parCnt++;
+                        if (dt > _evProf.topMs) { _evProf.topMs = dt; _evProf.topId = ev._eventId; }
+                    } else if (tr === 4) {
+                        // Throttle parallel map events on dense maps to every 4th frame (staggered)
+                        if (events.length <= 20 || ((ev._eventId + _vitaEvtFrame) & 3) === 0) {
+                            var tsP = __native.now();
+                            ev.update();
+                            var dtP = __native.now() - tsP;
+                            tPar += dtP;
+                            parCnt++;
+                            if (dtP > _evProf.topMs) { _evProf.topMs = dtP; _evProf.topId = ev._eventId; }
+                        }
+                    } else if (ev.isMoving() || ev.isJumping()) {
+                        var ts2 = __native.now();
+                        ev.update();
+                        tNear += (__native.now() - ts2);
+                        nearCnt++;
+                    } else {
+                        var dx = ev._realX - cx;
+                        var dy = ev._realY - cy;
+                        if ((dx >= -11 && dx <= 11 && dy >= -9 && dy <= 9) || ((ev._eventId + _vitaEvtFrame) & 15) === 0) {
+                            var ts3 = __native.now();
+                            ev.update();
+                            tNear += (__native.now() - ts3);
+                            nearCnt++;
+                        }
+                    }
+                }
+                var tCe0 = __native.now();
+                var ces = this._commonEvents;
+                // Fear & Hunger runs ~45 parallel common events (outfit checks, hunger, fear, etc.).
+                // Keep DASH (#88) at full rate and stagger the rest to 1/16 rate so Vita stays smooth.
+                for (var j = 0; j < ces.length; j++) {
+                    var ce = ces[j];
+                    if (ce._commonEventId === 88 || ((j + _vitaEvtFrame) & 15) === 0) {
+                        ce.update();
+                    }
+                }
+                var tCe = __native.now() - tCe0;
+
+                _evProf.par += tPar;
+                _evProf.near += tNear;
+                _evProf.ce += tCe;
+                _evProf.parCount = parCnt;
+                _evProf.nearCount = nearCnt;
+                _evProf.frames++;
+                if (_evProf.frames >= 60) {
+                    var n = _evProf.frames;
+                    console.log('MapProf (map=' + this._mapId + ' totalEv=' + events.length +
+                        ' par=' + _evProf.parCount + ' near=' + _evProf.nearCount + '):' +
+                        ' par=' + (_evProf.par / n).toFixed(1) + 'ms' +
+                        ' near=' + (_evProf.near / n).toFixed(1) + 'ms' +
+                        ' ce=' + (_evProf.ce / n).toFixed(1) + 'ms' +
+                        ' slowestParEv=#' + _evProf.topId + '(' + _evProf.topMs.toFixed(1) + 'ms)');
+                    _evProf.frames = 0; _evProf.par = 0; _evProf.near = 0; _evProf.ce = 0; _evProf.topMs = 0; _evProf.topId = 0;
+                }
+            };
+        }
+
+        // Skip PC-only YEP_KeyboardConfig scan over all 316 lazy common events at boot (~9s speedup on Vita)
+        if (typeof DataManager !== 'undefined' && typeof DataManager.processKeyConfigCommentTags === 'function') {
+            DataManager.processKeyConfigCommentTags = function() {};
+        }
+
+        // Temporarily disable TerraxLighting 866x630 software lightmask rendering on Vita
+        // (keeps all TerraxLighting plugin commands/variables intact so map events never break).
+        if (typeof global.Spriteset_Map === 'function' && global.Spriteset_Map.prototype.createLightmask) {
+            global.Spriteset_Map.prototype.createLightmask = function() {
+                this._lightmask = new PIXI.Container();
+                this._lightmask.visible = false;
+                this._lightmask.update = function() {};
+            };
+            console.log('TerraxLighting lightmask rendering disabled');
+        }
+
+        // Keep ImageCache tight on Vita (4 MPix = ~16 MB instead of 40 MB)
+        if (typeof ImageCache !== 'undefined') {
+            ImageCache.limit = 4 * 1000 * 1000;
+        }
+
+        // Breakdown profiler for Scene_Map.update (find where the remaining ~74ms is spent)
+        if (typeof global.Scene_Map === 'function') {
+            var _smProf = { frames: 0, main: 0, children: 0 };
+            var _origSmUpdateMain = global.Scene_Map.prototype.updateMain;
+            global.Scene_Map.prototype.updateMain = function() {
+                var t0 = __native.now();
+                _origSmUpdateMain.call(this);
+                _smProf.main += (__native.now() - t0);
+            };
+            var _origSmUpdateChildren = global.Scene_Map.prototype.updateChildren;
+            global.Scene_Map.prototype.updateChildren = function() {
+                var t0 = __native.now();
+                _origSmUpdateChildren.call(this);
+                _smProf.children += (__native.now() - t0);
+                _smProf.frames++;
+                if (_smProf.frames >= 60) {
+                    console.log('SMProf: updateMain=' + (_smProf.main / _smProf.frames).toFixed(1) +
+                        'ms updateChildren(sprites+win)=' + (_smProf.children / _smProf.frames).toFixed(1) + 'ms');
+                    _smProf.frames = 0; _smProf.main = 0; _smProf.children = 0;
+                }
+            };
+        }
+
+        // Disable MrTS_DarkRoomCovers (320 extra sprites per Scene_Map) for Vita performance
+        if (typeof global.Scene_Map === 'function' && global.Scene_Map.prototype.createDarkCover) {
+            global.Scene_Map.prototype.createDarkCover = function() {};
+        }
+
+        // Disable VE_FogAndOverlay (Map074 draws 3 full-screen additive scrolling fog layers = ~11ms/frame)
+        if (typeof global.Spriteset_Map === 'function' && global.Spriteset_Map.prototype.createFogs) {
+            global.Spriteset_Map.prototype.createFogs = function() { this._fogs = []; };
+            global.Spriteset_Map.prototype.updateFogs = function() {};
+        }
+        var MVGraphics = global.Graphics;
+        if (typeof MVGraphics !== 'undefined') {
+            MVGraphics.isFontLoaded = function() { return true; };
+            var _origClearUpper = MVGraphics._clearUpperCanvas;
+            MVGraphics._clearUpperCanvas = function() {
+                if (this._upperCanvas) _origClearUpper.call(this);
+            };
+        }
+        if (typeof global.onload === 'function') {
+            global.onload();
+        }
+        _emit('load', {});
+    };
+
+    var _frameCount = 0;
+    global.__tickFrame = function(nowMs) {
+        _frameCount++;
+        // 1. Fire due timers
+        var ids = Object.keys(_timers);
+        for (var i = 0; i < ids.length; i++) {
+            var id = ids[i];
+            var t = _timers[id];
+            if (!t) continue;
+            if (nowMs >= t.due) {
+                if (t.interval > 0) {
+                    t.due = nowMs + t.interval;
+                } else {
+                    delete _timers[id];
+                }
+                try { t.fn(); } catch (e) { console.error('Timer error:', e, e && e.stack); }
+            }
+        }
+        // 2. Fire requestAnimationFrame callbacks
+        var q = _rafQueue;
+        _rafQueue = [];
+        for (var j = 0; j < q.length; j++) {
+            try { q[j](nowMs); } catch (e) { console.error('RAF error:', e, e && e.stack); }
+        }
+    };

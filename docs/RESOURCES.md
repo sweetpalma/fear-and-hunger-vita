@@ -57,11 +57,11 @@ Total desktop `www/` size: **~830 MB** (prepared `game.pak`: **818.3 MB**, 3,346
 
 ---
 
-## 4. Asset Preparation Pipeline (`tools/prep_assets.py`)
+## 4. Asset Preparation Pipeline (`tools/bundle.py`)
 
 Run from the repository root:
 ```bash
-python3 tools/prep_assets.py --pack build/game.pak
+python3 tools/bundle.py --pack build/game.pak
 ```
 
 What it performs (without modifying `data/game/`):
@@ -88,7 +88,7 @@ What it performs (without modifying `data/game/`):
 2. **Audio Streaming for BGM/BGS:**
    - Currently `audio.cpp` decodes an entire `.ogg` into PCM on `load()`. Streaming long BGM tracks directly from `stb_vorbis` in the audio callback would save 10–30 MB of RAM per loaded track.
 3. **Intro Video Playback (`movies/intro.webm`):**
-   - Transcode `intro.webm` to Vita hardware-decodable H.264 MP4 (`sceAvPlayer`) during `prep_assets.py` if full intro playback is desired.
+   - Transcode `intro.webm` to Vita hardware-decodable H.264 MP4 (`sceAvPlayer`) during `bundle.py` if full intro playback is desired.
 
 ---
 
@@ -96,4 +96,4 @@ What it performs (without modifying `data/game/`):
 - **QuickJS-NG** (`third_party/quickjs`): MIT-licensed embeddable ES2020+ JS engine.
 - **stb single-header libraries** (`third_party/stb`): `stb_image.h`, `stb_truetype.h`, `stb_vorbis.c` (Public Domain / MIT).
 - **SDL2** (Homebrew on macOS; bundled in `vitasdk/vitasdk` Docker image with `vitaGL` for PS Vita).
-- **VitaSDK Docker** (`vitasdk/vitasdk:latest`): Used by [tools/build_vita.sh](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/tools/build_vita.sh) to cross-compile `eboot.bin` and package [build/vita/FearAndHunger.vpk](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/build/vita/FearAndHunger.vpk).
+- **VitaSDK Docker** (`fh-hermes-vita`, based on `vitasdk/vitasdk:latest`): Used by `docker compose run --rm vita` to cross-compile `eboot.bin` and package `build/vita_sh/FearAndHunger.vpk`.

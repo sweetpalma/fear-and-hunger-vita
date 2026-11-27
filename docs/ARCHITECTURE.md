@@ -117,7 +117,7 @@ Offset toc_offset (Table of Contents):
    - **Fix:** Passed a custom `random_bytes` callback to `JS_NewRuntime3()` backed by `sceKernelGetRandomNumber()`.
 4. **Boot-Time OOM in `Scene_Boot` (128.9 MB → 22.4 MB):**
    - Parsing monolithic `Troops.json` (12.5 MB, 250,210 event command objects) and `CommonEvents.json` (5.75 MB, 111,001 command objects) at boot expanded the QuickJS heap from **5.4 MB to 128.9 MB**, causing an OOM stall on Vita.
-   - **Fix:** [prep_assets.py](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/tools/prep_assets.py) splits `Troops.json` into 221 per-troop files and `CommonEvents.json` into 316 per-event files. [bootstrap.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/bootstrap.js) wraps `$dataTroops` (LRU of 8) and `$dataCommonEvents` (per-event `.list` getter, LRU of 16) transparently — slashing JS heap at `Scene_Title` by **83% (to 22.4 MB)**.
+   - **Fix:** [bundle.py](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/tools/bundle.py) splits `Troops.json` into 221 per-troop files and `CommonEvents.json` into 316 per-event files. [bootstrap.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/bootstrap.js) wraps `$dataTroops` (LRU of 8) and `$dataCommonEvents` (per-event `.list` getter, LRU of 16) transparently — slashing JS heap at `Scene_Title` by **83% (to 22.4 MB)**.
 
 ### 5.2 RPG Maker MV / Plugin Compatibility Findings
 1. **Yanfly `RegExp.$1..$9` Statics:** QuickJS does not implement legacy non-standard `RegExp.$1..$9`, which `YEP_ItemSynthesis` and other Yanfly plugins rely on heavily. Polyfilled in `bootstrap.js` by wrapping `RegExp.prototype.exec`, `RegExp.prototype.test`, and `String.prototype.match`.

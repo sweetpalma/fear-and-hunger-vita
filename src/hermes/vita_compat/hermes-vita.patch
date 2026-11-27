@@ -1,0 +1,657 @@
+diff --git a/API/hermes/extensions/CMakeLists.txt b/API/hermes/extensions/CMakeLists.txt
+index 6bc582e..6887c17 100644
+--- a/API/hermes/extensions/CMakeLists.txt
++++ b/API/hermes/extensions/CMakeLists.txt
+@@ -64,6 +64,14 @@ add_custom_command(
+ 
+ set(JS_COMPILER_FLAGS "-O" "-Wno-undefined-variable" "-g0")
+ 
++if(HERMES_PREBUILT_EXTENSIONS_HBC)
++  add_custom_command(
++    OUTPUT ExtensionsBytecode.hbc
++    COMMAND ${CMAKE_COMMAND} -E copy ${HERMES_PREBUILT_EXTENSIONS_HBC} ${CMAKE_CURRENT_BINARY_DIR}/ExtensionsBytecode.hbc
++    DEPENDS ${HERMES_PREBUILT_EXTENSIONS_HBC}
++    VERBATIM
++  )
++else()
+ add_custom_command(
+   OUTPUT ExtensionsBytecode.hbc
+   COMMAND ${hermesc_EXE} ${JS_COMPILER_FLAGS} -emit-binary -out=${CMAKE_CURRENT_BINARY_DIR}/ExtensionsBytecode.hbc ${CMAKE_CURRENT_BINARY_DIR}/ExtensionsBytecode.js
+@@ -71,6 +79,7 @@ add_custom_command(
+   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+   VERBATIM
+ )
++endif()
+ 
+ # ExtensionsBytecode.inc is the hex dump of the compiled bytecode artifact that can be included
+ # in ExtensionsBytecode.cpp as C/C++ hex literal to initialize a byte array.
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2ff1140..4911f07 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -739,9 +739,11 @@ if(HERMES_ENABLE_TOOLS)
+   add_subdirectory(tools)
+ endif()
+ 
+-# Make sure JSI is compiled with PIC
++# Make sure JSI is compiled with PIC (except on PS Vita where vita-elf-create forbids GOT/PIC relocs)
+ set(save_CMAKE_POSITION_INDEPENDENT_CODE ${CMAKE_POSITION_INDEPENDENT_CODE})
+-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
++if(NOT VITA)
++  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
++endif()
+ set(save_BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS})
+ set(BUILD_SHARED_LIBS ${HERMES_BUILD_SHARED_JSI})
+ add_subdirectory(${HERMES_JSI_DIR}/jsi ${CMAKE_CURRENT_BINARY_DIR}/jsi)
+diff --git a/cmake/modules/Hermes.cmake b/cmake/modules/Hermes.cmake
+index 466b01d..df24b88 100644
+--- a/cmake/modules/Hermes.cmake
++++ b/cmake/modules/Hermes.cmake
+@@ -49,15 +49,15 @@ if (WIN32)
+     set(LLVM_ON_UNIX 0)
+   endif (CYGWIN)
+ else (WIN32)
+-  if (FUCHSIA OR UNIX)
++  if (FUCHSIA OR UNIX OR VITA)
+     set(LLVM_ON_WIN32 0)
+     set(LLVM_ON_UNIX 1)
+-    if (APPLE OR ${CMAKE_SYSTEM_NAME} MATCHES "AIX")
++    if (APPLE OR VITA OR ${CMAKE_SYSTEM_NAME} MATCHES "AIX")
+       set(LLVM_HAVE_LINK_VERSION_SCRIPT 0)
+     else ()
+       set(LLVM_HAVE_LINK_VERSION_SCRIPT 1)
+     endif ()
+-  else (FUCHSIA OR UNIX)
++  else (FUCHSIA OR UNIX OR VITA)
+     MESSAGE(SEND_ERROR "Unable to determine platform")
+   endif (FUCHSIA OR UNIX)
+ endif (WIN32)
+@@ -113,7 +113,9 @@ function(add_hermes_library name)
+       add_library(${name} STATIC ${ARG_UNPARSED_ARGUMENTS})
+     endif()
+     target_link_libraries(${name} ${ARG_LINK_OBJLIBS} ${ARG_LINK_LIBS})
+-    set_property(TARGET ${name} PROPERTY POSITION_INDEPENDENT_CODE ON)
++    if(NOT VITA)
++      set_property(TARGET ${name} PROPERTY POSITION_INDEPENDENT_CODE ON)
++    endif()
+     hermes_update_cxx_flags(${name})
+   else()
+     # When asking to link an OBJECT library (the default), we create an OBJECT
+@@ -134,7 +136,9 @@ function(add_hermes_library name)
+       target_link_libraries(${name}_obj ${lib}_obj)
+     endforeach(lib)
+     target_link_libraries(${name}_obj ${ARG_LINK_LIBS})
+-    set_property(TARGET ${name}_obj PROPERTY POSITION_INDEPENDENT_CODE ON)
++    if(NOT VITA)
++      set_property(TARGET ${name}_obj PROPERTY POSITION_INDEPENDENT_CODE ON)
++    endif()
+     hermes_update_cxx_flags(${name}_obj)
+ 
+     add_library(${name} STATIC)
+diff --git a/external/llvh/lib/Support/Errno.cpp b/external/llvh/lib/Support/Errno.cpp
+index 2e101d7..7efa14a 100644
+--- a/external/llvh/lib/Support/Errno.cpp
++++ b/external/llvh/lib/Support/Errno.cpp
+@@ -44,7 +44,7 @@ std::string StrError(int errnum) {
+   buffer[0] = '\0';
+ #endif
+ 
+-#ifdef HAVE_STRERROR_R
++#if defined(HAVE_STRERROR_R) && !defined(__vita__)
+   // strerror_r is thread-safe.
+ #if defined(__GLIBC__) && defined(_GNU_SOURCE)
+   // glibc defines its own incompatible version of strerror_r
+diff --git a/external/llvh/lib/Support/MemoryBuffer.cpp b/external/llvh/lib/Support/MemoryBuffer.cpp
+index 9bef28e..d120855 100644
+--- a/external/llvh/lib/Support/MemoryBuffer.cpp
++++ b/external/llvh/lib/Support/MemoryBuffer.cpp
+@@ -463,13 +463,13 @@ getOpenFileImpl(int FD, const Twine &Filename, uint64_t FileSize,
+   char *BufPtr = Buf.get()->getBufferStart();
+ 
+   size_t BytesLeft = MapSize;
+-#ifndef HAVE_PREAD
++#if !defined(HAVE_PREAD) || defined(__vita__)
+   if (lseek(FD, Offset, SEEK_SET) == -1)
+     return std::error_code(errno, std::generic_category());
+ #endif
+ 
+   while (BytesLeft) {
+-#ifdef HAVE_PREAD
++#if defined(HAVE_PREAD) && !defined(__vita__)
+     ssize_t NumRead = sys::RetryAfterSignal(-1, ::pread, FD, BufPtr, BytesLeft,
+                                             MapSize - BytesLeft + Offset);
+ #else
+diff --git a/external/llvh/lib/Support/Signals.cpp b/external/llvh/lib/Support/Signals.cpp
+index 483d0c9..0581d55 100644
+--- a/external/llvh/lib/Support/Signals.cpp
++++ b/external/llvh/lib/Support/Signals.cpp
+@@ -240,7 +240,21 @@ static bool printSymbolizedStackTrace(StringRef Argv0, void **StackTrace,
+ }
+ 
+ // Include the platform-specific parts of this class.
+-#ifdef LLVM_ON_UNIX
++#ifdef __vita__
++namespace llvh {
++namespace sys {
++void PrintStackTraceOnErrorSignal(StringRef, bool) {}
++void PrintStackTrace(raw_ostream &) {}
++void DisableSystemDialogsOnCrash() {}
++bool RemoveFileOnSignal(StringRef, std::string *) { return true; }
++void DontRemoveFileOnSignal(StringRef) {}
++void AddSignalHandler(SignalHandlerCallback, void *) {}
++void SetInterruptFunction(void (*)(void)) {}
++void RunInterruptHandlers() {}
++void CleanupOnSignal(uintptr_t) {}
++} // namespace sys
++} // namespace llvh
++#elif defined(LLVM_ON_UNIX)
+ #include "Unix/Signals.inc"
+ #endif
+ #ifdef _WIN32
+diff --git a/external/llvh/lib/Support/Unix/Host.inc b/external/llvh/lib/Support/Unix/Host.inc
+index 4cc81d7..b4cde58 100644
+--- a/external/llvh/lib/Support/Unix/Host.inc
++++ b/external/llvh/lib/Support/Unix/Host.inc
+@@ -26,12 +26,16 @@
+ using namespace llvh;
+ 
+ static std::string getOSVersion() {
++#ifdef __vita__
++  return "";
++#else
+   struct utsname info;
+ 
+   if (uname(&info))
+     return "";
+ 
+   return info.release;
++#endif
+ }
+ 
+ static std::string updateTripleOSVersion(std::string TargetTripleString) {
+diff --git a/external/llvh/lib/Support/Unix/Memory.inc b/external/llvh/lib/Support/Unix/Memory.inc
+index e1e5147..fd6c575 100644
+--- a/external/llvh/lib/Support/Unix/Memory.inc
++++ b/external/llvh/lib/Support/Unix/Memory.inc
+@@ -43,6 +43,19 @@ extern "C" void sys_icache_invalidate(const void *Addr, size_t len);
+ extern "C" void __clear_cache(void *, void*);
+ #endif
+ 
++#ifdef __vita__
++namespace llvh {
++namespace sys {
++MemoryBlock Memory::allocateMappedMemory(size_t, const MemoryBlock *const, unsigned, std::error_code &EC) {
++  EC = std::error_code(ENOMEM, std::generic_category());
++  return MemoryBlock();
++}
++std::error_code Memory::releaseMappedMemory(MemoryBlock &) { return std::error_code(); }
++std::error_code Memory::protectMappedMemory(const MemoryBlock &, unsigned) { return std::error_code(); }
++void Memory::InvalidateInstructionCache(const void *, size_t) {}
++} // namespace sys
++} // namespace llvh
++#else
+ namespace {
+ 
+ int getPosixProtectionFlags(unsigned Flags) {
+@@ -247,3 +260,5 @@ void Memory::InvalidateInstructionCache(const void *Addr,
+ 
+ } // namespace sys
+ } // namespace llvh
++
++#endif // __vita__
+diff --git a/external/llvh/lib/Support/Unix/Path.inc b/external/llvh/lib/Support/Unix/Path.inc
+index dd55605..8816810 100644
+--- a/external/llvh/lib/Support/Unix/Path.inc
++++ b/external/llvh/lib/Support/Unix/Path.inc
+@@ -199,6 +199,8 @@ std::string getMainExecutable(const char *argv0, void *MainAddr) {
+   char link_path[MAXPATHLEN];
+   if (realpath(DLInfo.dli_fname, link_path))
+     return link_path;
++#elif defined(__vita__)
++  return "";
+ #else
+ #error GetMainExecutable is not implemented on this host yet.
+ #endif
+@@ -294,6 +296,10 @@ std::error_code create_directory(const Twine &path, bool IgnoreExisting,
+ // Note that we are using symbolic link because hard links are not supported by
+ // all filesystems (SMB doesn't).
+ std::error_code create_link(const Twine &to, const Twine &from) {
++#ifdef __vita__
++  (void)to; (void)from;
++  return make_error_code(errc::function_not_supported);
++#else
+   // Get arguments.
+   SmallString<128> from_storage;
+   SmallString<128> to_storage;
+@@ -304,6 +310,7 @@ std::error_code create_link(const Twine &to, const Twine &from) {
+     return std::error_code(errno, std::generic_category());
+ 
+   return std::error_code();
++#endif
+ }
+ 
+ std::error_code create_hard_link(const Twine &to, const Twine &from) {
+@@ -379,7 +386,7 @@ static bool is_local_impl(struct STATVFS &Vfs) {
+   StringRef fstype(Vfs.f_basetype);
+   // NFS is the only non-local fstype??
+   return !fstype.equals("nfs");
+-#elif defined(__EMSCRIPTEN__)
++#elif defined(__EMSCRIPTEN__) || defined(__vita__)
+   return false;
+ #else
+   return !!(STATVFS_F_FLAG(Vfs) & MNT_LOCAL);
+@@ -418,6 +425,10 @@ std::error_code rename(const Twine &from, const Twine &to) {
+ }
+ 
+ std::error_code resize_file(int FD, uint64_t Size) {
++#ifdef __vita__
++  (void)FD; (void)Size;
++  return make_error_code(errc::function_not_supported);
++#else
+ #if defined(HAVE_POSIX_FALLOCATE)
+   // If we have posix_fallocate use it. Unlike ftruncate it always allocates
+   // space, so we get an error if the disk is full.
+@@ -432,6 +443,7 @@ std::error_code resize_file(int FD, uint64_t Size) {
+     return std::error_code(errno, std::generic_category());
+ 
+   return std::error_code();
++#endif
+ }
+ 
+ static int convertAccessMode(AccessMode Mode) {
+@@ -589,7 +601,7 @@ std::error_code setPermissions(const Twine &Path, perms Permissions) {
+ 
+ std::error_code setLastAccessAndModificationTime(int FD, TimePoint<> AccessTime,
+                                                  TimePoint<> ModificationTime) {
+-#if defined(HAVE_FUTIMENS)
++#if defined(HAVE_FUTIMENS) && !defined(__vita__)
+   timespec Times[2];
+   Times[0] = sys::toTimeSpec(AccessTime);
+   Times[1] = sys::toTimeSpec(ModificationTime);
+@@ -614,6 +626,10 @@ std::error_code setLastAccessAndModificationTime(int FD, TimePoint<> AccessTime,
+ 
+ std::error_code mapped_file_region::init(int FD, uint64_t Offset,
+                                          mapmode Mode) {
++#ifdef __vita__
++  (void)FD; (void)Offset; (void)Mode;
++  return make_error_code(errc::function_not_supported);
++#else
+   assert(Size != 0);
+ 
+   int flags = (Mode == readwrite) ? MAP_SHARED : MAP_PRIVATE;
+@@ -642,6 +658,7 @@ std::error_code mapped_file_region::init(int FD, uint64_t Offset,
+   if (Mapping == MAP_FAILED)
+     return std::error_code(errno, std::generic_category());
+   return std::error_code();
++#endif
+ }
+ 
+ mapped_file_region::mapped_file_region(int fd, mapmode mode, size_t length,
+@@ -654,8 +671,10 @@ mapped_file_region::mapped_file_region(int fd, mapmode mode, size_t length,
+ }
+ 
+ mapped_file_region::~mapped_file_region() {
++#ifndef __vita__
+   if (Mapping)
+     ::munmap(Mapping, Size);
++#endif
+ }
+ 
+ size_t mapped_file_region::size() const {
+@@ -833,6 +852,10 @@ std::error_code openFileForRead(const Twine &Name, int &ResultFD,
+   char Buffer[MAXPATHLEN];
+   if (::fcntl(ResultFD, F_GETPATH, Buffer) != -1)
+     RealPath->append(Buffer, Buffer + strlen(Buffer));
++#elif defined(__vita__)
++  SmallString<128> Storage;
++  StringRef P = Name.toNullTerminatedStringRef(Storage);
++  RealPath->append(P.begin(), P.end());
+ #else
+   char Buffer[PATH_MAX];
+   if (hasProcSelfFD()) {
+@@ -921,11 +944,16 @@ std::error_code real_path(const Twine &path, SmallVectorImpl<char> &dest,
+ 
+   SmallString<128> Storage;
+   StringRef P = path.toNullTerminatedStringRef(Storage);
++#ifdef __vita__
++  dest.append(P.begin(), P.end());
++  return std::error_code();
++#else
+   char Buffer[PATH_MAX];
+   if (::realpath(P.begin(), Buffer) == nullptr)
+     return std::error_code(errno, std::generic_category());
+   dest.append(Buffer, Buffer + strlen(Buffer));
+   return std::error_code();
++#endif
+ }
+ 
+ } // end namespace fs
+diff --git a/external/llvh/lib/Support/Unix/Process.inc b/external/llvh/lib/Support/Unix/Process.inc
+index 90981b5..56303fc 100644
+--- a/external/llvh/lib/Support/Unix/Process.inc
++++ b/external/llvh/lib/Support/Unix/Process.inc
+@@ -64,7 +64,7 @@ using namespace llvh;
+ using namespace sys;
+ 
+ static std::pair<std::chrono::microseconds, std::chrono::microseconds> getRUsageTimes() {
+-#if defined(HAVE_GETRUSAGE)
++#if defined(HAVE_GETRUSAGE) && !defined(__vita__)
+   struct rusage RU;
+   ::getrusage(RUSAGE_SELF, &RU);
+   return { toDuration(RU.ru_utime), toDuration(RU.ru_stime) };
+@@ -230,6 +230,11 @@ std::error_code Process::FixupStandardFileDescriptors() {
+ }
+ 
+ std::error_code Process::SafelyCloseFileDescriptor(int FD) {
++#ifdef __vita__
++  if (::close(FD) < 0)
++    return std::error_code(errno, std::generic_category());
++  return std::error_code();
++#else
+   // Create a signal set filled with *all* signals.
+   sigset_t FullSet;
+   if (sigfillset(&FullSet) < 0)
+@@ -262,6 +267,7 @@ std::error_code Process::SafelyCloseFileDescriptor(int FD) {
+   if (ErrnoFromClose)
+     return std::error_code(ErrnoFromClose, std::generic_category());
+   return std::error_code(EC, std::generic_category());
++#endif
+ }
+ 
+ bool Process::StandardInIsUserInput() {
+@@ -427,7 +433,7 @@ const char *Process::ResetColor() {
+   return "\033[0m";
+ }
+ 
+-#if !HAVE_DECL_ARC4RANDOM
++#if !HAVE_DECL_ARC4RANDOM || defined(__vita__)
+ static unsigned GetRandomNumberSeed() {
+   // Attempt to get the initial seed from /dev/urandom, if possible.
+   int urandomFD = open("/dev/urandom", O_RDONLY);
+@@ -453,7 +459,7 @@ static unsigned GetRandomNumberSeed() {
+ #endif
+ 
+ unsigned llvh::sys::Process::GetRandomNumber() {
+-#if HAVE_DECL_ARC4RANDOM
++#if HAVE_DECL_ARC4RANDOM && !defined(__vita__)
+   return arc4random();
+ #else
+   static int x = (static_cast<void>(::srand(GetRandomNumberSeed())), 0);
+diff --git a/external/llvh/lib/Support/Unix/Program.inc b/external/llvh/lib/Support/Unix/Program.inc
+index 3fde3ea..f0bfd31 100644
+--- a/external/llvh/lib/Support/Unix/Program.inc
++++ b/external/llvh/lib/Support/Unix/Program.inc
+@@ -338,6 +338,12 @@ namespace llvh {
+ 
+ ProcessInfo sys::Wait(const ProcessInfo &PI, unsigned SecondsToWait,
+                       bool WaitUntilTerminates, std::string *ErrMsg) {
++#ifdef __vita__
++  (void)PI; (void)SecondsToWait; (void)WaitUntilTerminates; (void)ErrMsg;
++  ProcessInfo WaitResult;
++  WaitResult.ReturnCode = -1;
++  return WaitResult;
++#else
+   struct sigaction Act, Old;
+   assert(PI.Pid && "invalid pid to wait on, process not started?");
+ 
+@@ -432,6 +438,7 @@ ProcessInfo sys::Wait(const ProcessInfo &PI, unsigned SecondsToWait,
+     WaitResult.ReturnCode = -2;
+   }
+   return WaitResult;
++#endif
+ }
+ 
+ std::error_code sys::ChangeStdinToBinary() {
+@@ -466,6 +473,9 @@ bool llvh::sys::commandLineFitsWithinSystemLimits(StringRef Program,
+   static long ArgMax = sysconf(_SC_ARG_MAX);
+   // POSIX requires that _POSIX_ARG_MAX is 4096, which is the lowest possible
+   // value for ARG_MAX on a POSIX compliant system.
++#ifndef _POSIX_ARG_MAX
++#define _POSIX_ARG_MAX 4096
++#endif
+   static long ArgMin = _POSIX_ARG_MAX;
+ 
+   // This the same baseline used by xargs.
+diff --git a/include/hermes/VM/Profiler/SamplingProfilerDefs.h b/include/hermes/VM/Profiler/SamplingProfilerDefs.h
+index 9d9fe9f..802c474 100644
+--- a/include/hermes/VM/Profiler/SamplingProfilerDefs.h
++++ b/include/hermes/VM/Profiler/SamplingProfilerDefs.h
+@@ -8,7 +8,7 @@
+ #ifndef HERMES_VM_PROFILER_SAMPLINGPROFILERDEFS_H
+ #define HERMES_VM_PROFILER_SAMPLINGPROFILERDEFS_H
+ 
+-#if defined(__EMSCRIPTEN__)
++#if defined(__EMSCRIPTEN__) || defined(__vita__)
+ #define HERMESVM_SAMPLING_PROFILER_AVAILABLE 0
+ #else // !defined(__EMSCRIPTEN__)
+ 
+diff --git a/include/hermes/VM/sh_legacy_value.h b/include/hermes/VM/sh_legacy_value.h
+index aacd9df..ca5ccee 100644
+--- a/include/hermes/VM/sh_legacy_value.h
++++ b/include/hermes/VM/sh_legacy_value.h
+@@ -237,11 +237,11 @@ static inline SHLegacyValue _sh_ljs_encode_raw_etag(
+     enum HVETag etag) {
+   return (SHLegacyValue){val | ((uint64_t)etag << (kHV_NumDataBits - 1))};
+ }
+-static inline enum HVTag _sh_ljs_get_tag(SHLegacyValue v) {
+-  return (enum HVTag)((int64_t)v.raw >> kHV_NumDataBits);
++static inline intptr_t _sh_ljs_get_tag(SHLegacyValue v) {
++  return (intptr_t)((int64_t)v.raw >> kHV_NumDataBits);
+ }
+-static inline enum HVETag _sh_ljs_get_etag(SHLegacyValue v) {
+-  return (enum HVETag)((int64_t)v.raw >> (kHV_NumDataBits - 1));
++static inline intptr_t _sh_ljs_get_etag(SHLegacyValue v) {
++  return (intptr_t)((int64_t)v.raw >> (kHV_NumDataBits - 1));
+ }
+ 
+ static inline SHLegacyValue _sh_ljs_double(double v) {
+diff --git a/include/hermes/VM/sh_runtime.h b/include/hermes/VM/sh_runtime.h
+index e22589c..10b4592 100644
+--- a/include/hermes/VM/sh_runtime.h
++++ b/include/hermes/VM/sh_runtime.h
+@@ -76,7 +76,7 @@ typedef struct SHRuntime {
+ #endif
+ 
+   /// The active SHUnits in this runtime.
+-  SHUnit *units[8];
++  SHUnit *units[128];
+ 
+   /// The current top of the exception handler stack.
+   SHJmpBuf *shCurJmpBuf;
+diff --git a/include/hermes/VM/static_h.h b/include/hermes/VM/static_h.h
+index ac59cef..ff17eb5 100644
+--- a/include/hermes/VM/static_h.h
++++ b/include/hermes/VM/static_h.h
+@@ -441,7 +441,7 @@ SHERMES_EXPORT SHLegacyValue _sh_ljs_create_this(
+ // this if we want to support native backend or JIT in sandbox in the future.
+ #define _sh_setjmp(buf) ((void)(buf), 0)
+ #define _sh_longjmp(buf, val) ((void)(buf), (void)(val), __builtin_trap())
+-#elif !defined(_WINDOWS)
++#elif !defined(_WINDOWS) && !defined(__vita__)
+ // Use _setjmp and _longjmp outside Windows, to avoid saving and restoring the
+ // signal mask, which is costly and may interfere with signal mask manipulation
+ // by non-Hermes code.
+diff --git a/lib/InternalJavaScript/CMakeLists.txt b/lib/InternalJavaScript/CMakeLists.txt
+index 92ff02c..c21efc6 100644
+--- a/lib/InternalJavaScript/CMakeLists.txt
++++ b/lib/InternalJavaScript/CMakeLists.txt
+@@ -40,6 +40,14 @@ add_custom_command(
+   VERBATIM
+ )
+ 
++if(HERMES_PREBUILT_INTERNAL_JS_DIR)
++  add_custom_command(
++    OUTPUT internal_unit.c
++    COMMAND ${CMAKE_COMMAND} -E copy ${HERMES_PREBUILT_INTERNAL_JS_DIR}/internal_unit.c ${CMAKE_CURRENT_BINARY_DIR}/internal_unit.c
++    DEPENDS ${HERMES_PREBUILT_INTERNAL_JS_DIR}/internal_unit.c
++    VERBATIM
++  )
++else()
+ # Compile the one source file to a C file.
+ add_custom_command(
+   OUTPUT internal_unit.c
+@@ -48,6 +56,7 @@ add_custom_command(
+   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+   VERBATIM
+ )
++endif()
+ 
+ # Native compiled InternalJavaScript target
+ # Always build it to prevent bitrot, except on MSVC where the generated C code
+@@ -70,6 +79,14 @@ target_include_directories(hermesInternalBytecode_obj
+ 
+ set(JS_COMPILER_FLAGS "-O" "-Wno-undefined-variable" "-g0")
+ 
++if(HERMES_PREBUILT_INTERNAL_JS_DIR)
++  add_custom_command(
++    OUTPUT InternalBytecode.hbc
++    COMMAND ${CMAKE_COMMAND} -E copy ${HERMES_PREBUILT_INTERNAL_JS_DIR}/InternalBytecode.hbc ${CMAKE_CURRENT_BINARY_DIR}/InternalBytecode.hbc
++    DEPENDS ${HERMES_PREBUILT_INTERNAL_JS_DIR}/InternalBytecode.hbc
++    VERBATIM
++  )
++else()
+ add_custom_command(
+   OUTPUT InternalBytecode.hbc
+   COMMAND ${hermesc_EXE} ${JS_COMPILER_FLAGS} -emit-binary -out=${CMAKE_CURRENT_BINARY_DIR}/InternalBytecode.hbc ${CMAKE_CURRENT_BINARY_DIR}/InternalBytecode.js
+@@ -77,6 +94,7 @@ add_custom_command(
+   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+   VERBATIM
+ )
++endif()
+ 
+ # X.inc is the hex dump of the compiled bytecode artifact that can be included
+ # in the InternalBytecode.cpp as C/C++ hex literal to initialize a byte array.
+diff --git a/lib/Support/CMakeLists.txt b/lib/Support/CMakeLists.txt
+index ea2f227..c0eff1d 100644
+--- a/lib/Support/CMakeLists.txt
++++ b/lib/Support/CMakeLists.txt
+@@ -34,6 +34,7 @@ add_hermes_library(hermesSupport
+         OSCompatCommon.cpp
+         OSCompatEmscripten.cpp
+         OSCompatPosix.cpp
++        OSCompatVita.cpp
+         OSCompatWindows.cpp
+         PageAccessTrackerPosix.cpp
+         PerfSection.cpp
+diff --git a/lib/Support/OSCompatPosix.cpp b/lib/Support/OSCompatPosix.cpp
+index e9b6692..65d4013 100644
+--- a/lib/Support/OSCompatPosix.cpp
++++ b/lib/Support/OSCompatPosix.cpp
+@@ -5,7 +5,7 @@
+  * LICENSE file in the root directory of this source tree.
+  */
+ 
+-#if !defined(_WINDOWS) && !defined(__EMSCRIPTEN__)
++#if !defined(_WINDOWS) && !defined(__EMSCRIPTEN__) && !defined(__vita__)
+ 
+ #include "hermes/Support/Compiler.h"
+ #include "hermes/Support/ErrorHandling.h"
+diff --git a/lib/Support/StackExecutor.cpp b/lib/Support/StackExecutor.cpp
+index e9ec8a7..bbc2a87 100644
+--- a/lib/Support/StackExecutor.cpp
++++ b/lib/Support/StackExecutor.cpp
+@@ -7,7 +7,7 @@
+ 
+ #include "hermes/Support/StackExecutor.h"
+ 
+-#if defined(HERMES_USE_BOOST_CONTEXT) && HERMES_USE_BOOST_CONTEXT
++#if defined(HERMES_USE_BOOST_CONTEXT) && HERMES_USE_BOOST_CONTEXT && !defined(__vita__)
+ #include "llvh/Support/Debug.h"
+ #include "llvh/Support/raw_ostream.h"
+ 
+diff --git a/lib/VM/Instrumentation/ProcessStats.cpp b/lib/VM/Instrumentation/ProcessStats.cpp
+index eef6b8c..4a25f20 100644
+--- a/lib/VM/Instrumentation/ProcessStats.cpp
++++ b/lib/VM/Instrumentation/ProcessStats.cpp
+@@ -69,7 +69,7 @@ ProcessStats::Info getProcessStatSnapshot() {
+   const size_t PS = getpagesize();
+   rss *= PS / 1024;
+   va *= PS / 1024;
+-#elif defined(__EMSCRIPTEN__)
++#elif defined(__EMSCRIPTEN__) || defined(__vita__)
+   rss = va = 0;
+ #else
+ #error "Unsupported platform"
+diff --git a/lib/VM/JSLib/DateCache.cpp b/lib/VM/JSLib/DateCache.cpp
+index 27173ad..1a69161 100644
+--- a/lib/VM/JSLib/DateCache.cpp
++++ b/lib/VM/JSLib/DateCache.cpp
+@@ -11,7 +11,9 @@ namespace hermes {
+ namespace vm {
+ 
+ void LocalTimeOffsetCache::reset() {
++#ifndef __vita__
+   ::tzset();
++#endif
+   caches_.fill(OffsetCacheEntry{});
+   candidate_ = caches_.data();
+   prevCandidate_ = caches_.data();
+@@ -82,6 +84,15 @@ int LocalTimeOffsetCache::computeTotalOffset(int64_t utcTimeMs, bool *isDST) {
+       makeDay(tm.tm_year + 1900, tm.tm_mon, tm.tm_mday),
+       makeTime(tm.tm_hour, tm.tm_min, tm.tm_sec, 0));
+   return localMs - t * MS_PER_SECOND;
++#elif defined(__vita__)
++  if (!::localtime_r(&t, &tm))
++    return 0;
++  if (isDST)
++    *isDST = tm.tm_isdst > 0;
++  double localMs = makeDate(
++      makeDay(tm.tm_year + 1900, tm.tm_mon, tm.tm_mday),
++      makeTime(tm.tm_hour, tm.tm_min, tm.tm_sec, 0));
++  return localMs - t * MS_PER_SECOND;
+ #else
+   if (!::localtime_r(&t, &tm))
+     return 0;
+diff --git a/lib/VM/JSLib/Math.cpp b/lib/VM/JSLib/Math.cpp
+index a08cba2..b8d3ace 100644
+--- a/lib/VM/JSLib/Math.cpp
++++ b/lib/VM/JSLib/Math.cpp
+@@ -22,6 +22,16 @@
+ #endif
+ #include <float.h>
+ #include <math.h>
++#ifndef M_E
++#define M_E        2.71828182845904523536
++#define M_LN10     2.30258509299404568402
++#define M_LN2      0.693147180559945309417
++#define M_LOG2E    1.44269504088896340736
++#define M_LOG10E   0.434294481903251827651
++#define M_PI       3.14159265358979323846
++#define M_SQRT1_2  0.707106781186547524401
++#define M_SQRT2    1.41421356237309504880
++#endif
+ #include <random>
+ #include "hermes/Support/Math.h"
+ #include "hermes/Support/OSCompat.h"
+diff --git a/lib/VM/Runtime.cpp b/lib/VM/Runtime.cpp
+index 24d1c14..ce8b1a3 100644
+--- a/lib/VM/Runtime.cpp
++++ b/lib/VM/Runtime.cpp
+@@ -1074,7 +1074,7 @@ static CallResult<HermesValue> interpretFunctionWithRandomStack(
+   static void *volatile dummy;
+   const unsigned amount = std::random_device()() % oscompat::page_size();
+   // Prevent compiler from optimizing alloca away by assigning to volatile
+-  dummy = alloca(amount);
++  dummy = __builtin_alloca(amount);
+   (void)dummy;
+   return runtime.interpretFunction(globalCode);
+ }
+diff --git a/lib/VM/StaticHInit.cpp b/lib/VM/StaticHInit.cpp
+index 8806994..bfc92d4 100644
+--- a/lib/VM/StaticHInit.cpp
++++ b/lib/VM/StaticHInit.cpp
+@@ -135,8 +135,12 @@ _sh_init_with_error(int argc, char **argv, char **errorMessage) {
+     return shr;
+   }
+ 
+-  if (errorMessage)
+-    *errorMessage = ::strdup(OS.str().c_str());
++  if (errorMessage) {
++    const std::string &s = OS.str();
++    char *copy = (char *)malloc(s.size() + 1);
++    if (copy) { memcpy(copy, s.c_str(), s.size() + 1); }
++    *errorMessage = copy;
++  }
+   return nullptr;
+ }
+ 

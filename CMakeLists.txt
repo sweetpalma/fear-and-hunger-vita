@@ -10,20 +10,44 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# --- QuickJS (core engine only, no POSIX libc shell dependencies) ---
-add_library(qjs STATIC
-    third_party/quickjs/quickjs.c
-    third_party/quickjs/dtoa.c
-    third_party/quickjs/libregexp.c
-    third_party/quickjs/libunicode.c
-)
-target_include_directories(qjs PUBLIC third_party/quickjs)
-target_compile_definitions(qjs PRIVATE
-    _GNU_SOURCE
-    CONFIG_VERSION="2025-ng"
-)
+# --- Locate Static Hermes SDK ---
+set(HERMES_SDK_DIR "" CACHE PATH "Path to installed Static Hermes SDK (e.g. /opt/hermes-vita)")
+if(NOT HERMES_SDK_DIR AND DEFINED ENV{HERMES_VITA_SDK} AND VITA AND EXISTS "$ENV{HERMES_VITA_SDK}/lib/libhermesvm_a.a")
+    set(HERMES_SDK_DIR "$ENV{HERMES_VITA_SDK}")
+endif()
+
+if(HERMES_SDK_DIR AND EXISTS "${HERMES_SDK_DIR}/lib/libhermesvm_a.a")
+    set(HERMES_INCLUDE_DIRS "${HERMES_SDK_DIR}/include")
+    set(HERMES_VM_LIB "${HERMES_SDK_DIR}/lib/libhermesvm_a.a")
+    set(HERMES_JSI_LIB "${HERMES_SDK_DIR}/lib/libjsi.a")
+    set(HERMES_BOOST_CONTEXT_LIB "")
+else()
+    if(VITA)
+        set(HERMES_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/hermes_vita" CACHE PATH "Path to Hermes build directory")
+    else()
+        set(HERMES_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/hermes_macos" CACHE PATH "Path to Hermes build directory")
+    endif()
+    set(HERMES_INCLUDE_DIRS
+        "${CMAKE_SOURCE_DIR}/third_party/hermes/include"
+        "${CMAKE_SOURCE_DIR}/third_party/hermes/API"
+        "${CMAKE_SOURCE_DIR}/third_party/hermes/API/jsi"
+        "${CMAKE_SOURCE_DIR}/third_party/hermes/public"
+        "${HERMES_BUILD_DIR}/lib/config"
+    )
+    set(HERMES_VM_LIB "${HERMES_BUILD_DIR}/lib/libhermesvm_a.a")
+    set(HERMES_JSI_LIB "${HERMES_BUILD_DIR}/jsi/libjsi.a")
+    set(HERMES_BOOST_CONTEXT_LIB "${HERMES_BUILD_DIR}/external/boost/boost_1_86_0/libs/context/libboost_context.a")
+endif()
+
+# --- AOT-compiled JS units (bootstrap + RPG Maker MV core + 46 plugins) ---
+set(AOT_JS_DIR "${CMAKE_SOURCE_DIR}/build/aot_js" CACHE PATH "Path to shermes-generated AOT C sources")
+include("${AOT_JS_DIR}/aot_sources.cmake")
+add_library(aot_js STATIC ${AOT_JS_SOURCES})
+target_include_directories(aot_js PRIVATE ${HERMES_INCLUDE_DIRS})
+target_compile_definitions(aot_js PRIVATE NDEBUG)
+target_compile_options(aot_js PRIVATE -O2 -w)
 if(VITA)
-    target_compile_definitions(qjs PRIVATE __vita__)
+    target_compile_options(aot_js PRIVATE -ffunction-sections -fdata-sections -fno-short-enums)
 endif()
 
 # --- stb_vorbis (compiled as C to avoid C++ warnings) ---
@@ -32,22 +56,33 @@ target_include_directories(stb_vorbis PUBLIC third_party/stb)
 target_compile_options(stb_vorbis PRIVATE -w)
 
 # --- Main runtime ---
-set(APP_SOURCES
+add_executable(fear_and_hunger
     src/main.cpp
     src/platform.cpp
     src/canvas2d.cpp
     src/renderer.cpp
     src/audio.cpp
-    src/js_runtime.cpp
+    src/hermes/runtime.cpp
+    src/hermes/bindings_fs.cpp
+    src/hermes/bindings_canvas.cpp
+    src/hermes/bindings_render.cpp
+    src/hermes/bindings_audio.cpp
 )
-
-add_executable(fear_and_hunger ${APP_SOURCES})
+target_compile_definitions(fear_and_hunger PRIVATE NDEBUG)
 target_include_directories(fear_and_hunger PRIVATE
     src
-    third_party/quickjs
     third_party/stb
+    ${HERMES_INCLUDE_DIRS}
 )
-target_link_libraries(fear_and_hunger PRIVATE qjs stb_vorbis)
+target_link_libraries(fear_and_hunger PRIVATE
+    aot_js
+    "${HERMES_VM_LIB}"
+    "${HERMES_JSI_LIB}"
+    stb_vorbis
+)
+if(HERMES_BOOST_CONTEXT_LIB AND EXISTS "${HERMES_BOOST_CONTEXT_LIB}")
+    target_link_libraries(fear_and_hunger PRIVATE "${HERMES_BOOST_CONTEXT_LIB}")
+endif()
 
 if(VITA)
     set(VITA_APP_NAME "Fear & Hunger")
@@ -77,14 +112,15 @@ if(VITA)
         SceCommonDialog_stub
         SceAppMgr_stub
         m
+        -Wl,--whole-archive
         pthread
+        -Wl,--no-whole-archive
     )
 
     vita_create_self(eboot.bin fear_and_hunger UNSAFE)
     vita_create_vpk(FearAndHunger.vpk ${VITA_TITLEID} eboot.bin
         VERSION ${VITA_VERSION}
         NAME "${VITA_APP_NAME}"
-        FILE src/shim/bootstrap.js bootstrap.js
     )
 else()
     # macOS / Linux desktop build
@@ -104,6 +140,9 @@ else()
         HINTS /opt/homebrew/lib /usr/local/lib /usr/lib
     )
     target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIR})
+    if(APPLE)
+        target_link_libraries(fear_and_hunger PRIVATE "-framework CoreFoundation")
+    endif()
     if(PNG_INCLUDE_DIR AND PNG_LIBRARY)
         target_compile_definitions(fear_and_hunger PRIVATE USE_LIBPNG=1)
         target_include_directories(fear_and_hunger PRIVATE ${PNG_INCLUDE_DIR})

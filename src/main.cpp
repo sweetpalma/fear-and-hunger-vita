@@ -1,6 +1,6 @@
 #include "audio.h"
 #include "canvas2d.h"
-#include "js_runtime.h"
+#include "hermes/runtime.h"
 #include "platform.h"
 #include "renderer.h"
 
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
     }
 
     platform::init(game_dir_override, pak_override);
-    platform::log_info("Fear & Hunger QuickJS Runtime starting (game_dir=%s)", platform::game_dir().c_str());
+    platform::log_info("Fear & Hunger Static Hermes AOT Runtime starting (game_dir=%s)", platform::game_dir().c_str());
 
     if (!headless) {
         if (SDL_Init(0) < 0) {

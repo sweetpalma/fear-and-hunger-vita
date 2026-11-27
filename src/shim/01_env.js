@@ -1,0 +1,192 @@
+    global.window = global;
+    global.self = global;
+    global.innerWidth = 816;
+    global.innerHeight = 624;
+    global.devicePixelRatio = 1;
+
+
+    // --- Console ---
+    global.console = {
+        log: function() { __native.log.apply(null, arguments); },
+        info: function() { __native.log.apply(null, arguments); },
+        warn: function() { __native.log.apply(null, ['[WARN]'].concat(Array.prototype.slice.call(arguments))); },
+        error: function() { __native.error.apply(null, arguments); }
+    };
+
+    // --- Performance & Timers ---
+    global.performance = { now: function() { return __native.now(); } };
+
+    var _nextTimerId = 1;
+    var _timers = {};
+    var _rafQueue = [];
+
+    global.setTimeout = function(fn, ms) {
+        var id = _nextTimerId++;
+        _timers[id] = { fn: fn, due: __native.now() + (ms || 0), interval: 0 };
+        return id;
+    };
+    global.clearTimeout = function(id) { delete _timers[id]; };
+    global.setInterval = function(fn, ms) {
+        var id = _nextTimerId++;
+        var iv = Math.max(1, ms || 16);
+        _timers[id] = { fn: fn, due: __native.now() + iv, interval: iv };
+        return id;
+    };
+    global.clearInterval = function(id) { delete _timers[id]; };
+    global.requestAnimationFrame = function(cb) {
+        _rafQueue.push(cb);
+        return _rafQueue.length;
+    };
+    global.cancelAnimationFrame = function() {};
+
+    // --- EventTarget ---
+    var _listeners = {};
+    global.addEventListener = function(type, fn) {
+        if (!_listeners[type]) _listeners[type] = [];
+        _listeners[type].push(fn);
+    };
+    global.removeEventListener = function(type, fn) {
+        if (!_listeners[type]) return;
+        _listeners[type] = _listeners[type].filter(function(f) { return f !== fn; });
+    };
+    function _emit(type, ev) {
+        var list = _listeners[type];
+        if (!list) return;
+        for (var i = 0; i < list.length; i++) {
+            try { list[i](ev); } catch (e) { console.error('Event ' + type + ' error:', e, e && e.stack); }
+        }
+    }
+
+    global.__dispatchKey = function(isDown, keyCode) {
+        _emit(isDown ? 'keydown' : 'keyup', {
+            keyCode: keyCode,
+            which: keyCode,
+            altKey: false,
+            ctrlKey: false,
+            metaKey: false,
+            shiftKey: keyCode === 16,
+            preventDefault: function() {},
+            stopPropagation: function() {}
+        });
+    };
+
+    global.__dispatchPointer = function(type, x, y) {
+        _emit(type, {
+            pageX: x, pageY: y, clientX: x, clientY: y, button: 0,
+            preventDefault: function() {}
+        });
+    };
+
+    // --- Navigator & Location ---
+    global.navigator = {
+        userAgent: 'Mozilla/5.0 (PlayStation Vita; QuickJS-RPGMV)',
+        getGamepads: function() { return []; }
+    };
+    global.location = { href: 'file:///index.html', pathname: '/index.html', search: '' };
+    global.alert = function(msg) { console.warn('alert:', msg); };
+    global.focus = function() {};
+    global.close = function() {};
+    global.moveBy = function() {};
+    global.resizeBy = function() {};
+    global.makeVideoPlayableInline = function() {};
+    global.FPSMeter = function() {
+        this.tickStart = function() {};
+        this.tick = function() {};
+        this.show = function() {};
+        this.hide = function() {};
+    };
+
+    // --- localStorage (backed by save/localstorage.json) ---
+    var _lsPath = __native.saveDir() + '/localstorage.json';
+    var _lsData = {};
+    try {
+        var rawLs = __native.readText(_lsPath);
+        if (rawLs) _lsData = JSON.parse(rawLs);
+    } catch (e) {}
+    function _flushLs() {
+        try { __native.writeText(_lsPath, JSON.stringify(_lsData)); } catch (e) {}
+    }
+    global.localStorage = {
+        getItem: function(k) { return Object.prototype.hasOwnProperty.call(_lsData, k) ? _lsData[k] : null; },
+        setItem: function(k, v) { _lsData[k] = String(v); _flushLs(); },
+        removeItem: function(k) { delete _lsData[k]; _flushLs(); },
+        clear: function() { _lsData = {}; _flushLs(); }
+    };
+
+    // --- Minimal Node require() shim for RPG Maker MV StorageManager ---
+    global.process = { versions: {}, mainModule: { filename: __native.gameDir() + '/index.html' } };
+    global.require = function(mod) {
+        if (mod === 'fs') {
+            return {
+                existsSync: function(p) { return __native.fileExists(p); },
+                mkdirSync: function(p) { __native.mkdir(p); },
+                readFileSync: function(p) { return __native.readText(p) || ''; },
+                writeFileSync: function(p, data) { __native.writeText(p, String(data)); },
+                unlinkSync: function(p) { __native.deleteFile(p); }
+            };
+        }
+        if (mod === 'path') {
+            return {
+                dirname: function(p) {
+                    var i = p.lastIndexOf('/');
+                    return i >= 0 ? p.slice(0, i) : '.';
+                },
+                join: function() {
+                    return Array.prototype.slice.call(arguments).join('/').replace(/\/+/g, '/');
+                }
+            };
+        }
+        if (mod === 'nw.gui') {
+            var _win = {
+                menu: null, x: 0, y: 0, width: 816, height: 624,
+                on: function() {},
+                showDevTools: function() {},
+                moveBy: function() {},
+                resizeBy: function() {},
+                enterFullscreen: function() {},
+                leaveFullscreen: function() {},
+                close: function() {}
+            };
+            return {
+                Window: { get: function() { return _win; } },
+                App: { quit: function() {} }
+            };
+        }
+        return {};
+    };
+
+    // --- XMLHttpRequest (sync/async local game_dir reader) ---
+    function XMLHttpRequest() {
+        this.readyState = 0;
+        this.status = 0;
+        this.responseText = '';
+        this.response = null;
+        this.responseType = '';
+        this.onload = null;
+        this.onerror = null;
+        this._url = '';
+    }
+    XMLHttpRequest.prototype.open = function(method, url) {
+        this._url = url;
+        this.readyState = 1;
+    };
+    XMLHttpRequest.prototype.overrideMimeType = function() {};
+    XMLHttpRequest.prototype.send = function() {
+        var self = this;
+        var url = this._url;
+        setTimeout(function() {
+            var text = __native.readText(url);
+            self.readyState = 4;
+            if (text !== null && text !== undefined) {
+                self.status = 200;
+                self.responseText = text;
+                self.response = text;
+                if (typeof self.onload === 'function') self.onload();
+            } else {
+                self.status = 404;
+                if (typeof self.onerror === 'function') self.onerror();
+            }
+        }, 0);
+    };
+    global.XMLHttpRequest = XMLHttpRequest;
+
