@@ -4,7 +4,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
+#include <mutex>
+#include <unordered_map>
 #include <sys/stat.h>
 
 #ifdef PLATFORM_VITA
@@ -17,6 +20,82 @@ namespace platform {
 static std::string g_game_dir;
 static std::string g_save_dir;
 static std::string g_shim_path;
+
+// --- Single-file FHPAK001 virtual archive ---
+struct PakEntry {
+    uint64_t offset;
+    uint64_t size;
+};
+
+static FILE* g_pak_file = nullptr;
+static FILE* g_log_file = nullptr;
+static std::mutex g_pak_mu;
+static std::unordered_map<std::string, PakEntry> g_pak_index;
+
+static bool mount_pak(const std::string& pak_path) {
+    FILE* f = std::fopen(pak_path.c_str(), "rb");
+    if (!f) return false;
+
+    char magic[8] = {};
+    uint32_t count = 0;
+    uint32_t reserved = 0;
+    uint64_t toc_offset = 0;
+
+    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "FHPAK001", 8) != 0 ||
+        std::fread(&count, 4, 1, f) != 1 ||
+        std::fread(&reserved, 4, 1, f) != 1 ||
+        std::fread(&toc_offset, 8, 1, f) != 1) {
+        std::fclose(f);
+        log_error("Invalid FHPAK header in %s", pak_path.c_str());
+        return false;
+    }
+
+    if (fseeko(f, static_cast<off_t>(toc_offset), SEEK_SET) != 0) {
+        std::fclose(f);
+        return false;
+    }
+
+    g_pak_index.clear();
+    g_pak_index.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint16_t plen = 0;
+        if (std::fread(&plen, 2, 1, f) != 1) { std::fclose(f); return false; }
+        std::string rel(plen, '\0');
+        if (plen > 0 && std::fread(&rel[0], 1, plen, f) != plen) { std::fclose(f); return false; }
+        PakEntry e{};
+        if (std::fread(&e.offset, 8, 1, f) != 1 || std::fread(&e.size, 8, 1, f) != 1) {
+            std::fclose(f);
+            return false;
+        }
+        g_pak_index.emplace(std::move(rel), e);
+    }
+
+    g_pak_file = f;
+    log_info("Mounted %s (%u files indexed)", pak_path.c_str(), count);
+    return true;
+}
+
+static std::string to_pak_key(const std::string& full_path) {
+    if (full_path.size() > g_game_dir.size() + 1 &&
+        full_path.compare(0, g_game_dir.size(), g_game_dir) == 0 &&
+        full_path[g_game_dir.size()] == '/') {
+        return full_path.substr(g_game_dir.size() + 1);
+    }
+    return {};
+}
+
+void shutdown() {
+    std::lock_guard<std::mutex> lock(g_pak_mu);
+    if (g_pak_file) {
+        std::fclose(g_pak_file);
+        g_pak_file = nullptr;
+    }
+    g_pak_index.clear();
+    if (g_log_file) {
+        std::fclose(g_log_file);
+        g_log_file = nullptr;
+    }
+}
 
 static std::string url_decode(const std::string& in) {
     std::string out;
@@ -57,7 +136,7 @@ void ensure_dir(const std::string& dir_path) {
 #endif
 }
 
-void init(const std::string& game_dir_override) {
+void init(const std::string& game_dir_override, const std::string& pak_override) {
 #ifdef PLATFORM_VITA
     // Boost Vita clocks to max (444MHz CPU / 222MHz GPU) for RPG Maker MV JS performance
     scePowerSetArmClockFrequency(444);
@@ -68,12 +147,33 @@ void init(const std::string& game_dir_override) {
     g_game_dir = game_dir_override.empty() ? "ux0:data/fearandhunger/www" : game_dir_override;
     g_save_dir = "ux0:data/fearandhunger/save";
     g_shim_path = "app0:bootstrap.js";
+    ensure_dir("ux0:data/fearandhunger");
+    g_log_file = std::fopen("ux0:data/fearandhunger/debug.log", "w");
 #else
     g_game_dir = game_dir_override.empty() ? "build/game_data" : game_dir_override;
     g_save_dir = g_game_dir + "/save";
     g_shim_path = "src/shim/bootstrap.js";
 #endif
     ensure_dir(g_save_dir);
+
+    // Auto-mount single-file game.pak if present (fast transfer & I/O on PS Vita)
+    if (!pak_override.empty()) {
+        mount_pak(pak_override);
+    } else {
+#ifdef PLATFORM_VITA
+        const char* candidates[] = {
+            "ux0:data/fearandhunger/game.pak",
+            "app0:game.pak"
+        };
+        for (const char* c : candidates) {
+            if (mount_pak(c)) break;
+        }
+#else
+        if (!mount_pak(g_game_dir + "/game.pak")) {
+            mount_pak("build/game.pak");
+        }
+#endif
+    }
 }
 
 const std::string& game_dir() { return g_game_dir; }
@@ -96,11 +196,36 @@ std::string resolve_game_path(const std::string& rel_path) {
 }
 
 bool file_exists(const std::string& full_path) {
+    if (g_pak_file) {
+        std::string key = to_pak_key(full_path);
+        if (!key.empty() && g_pak_index.find(key) != g_pak_index.end()) {
+            return true;
+        }
+    }
     struct stat st {};
     return stat(full_path.c_str(), &st) == 0;
 }
 
 bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
+    if (g_pak_file) {
+        std::string key = to_pak_key(full_path);
+        if (!key.empty()) {
+            auto it = g_pak_index.find(key);
+            if (it != g_pak_index.end()) {
+                std::lock_guard<std::mutex> lock(g_pak_mu);
+                const auto& e = it->second;
+                out.resize(static_cast<size_t>(e.size));
+                if (e.size > 0) {
+                    if (fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
+                        std::fread(out.data(), 1, static_cast<size_t>(e.size), g_pak_file) != static_cast<size_t>(e.size)) {
+                        out.clear();
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+    }
     std::ifstream f(full_path, std::ios::binary | std::ios::ate);
     if (!f) return false;
     std::streamsize size = f.tellg();
@@ -149,6 +274,14 @@ double now_ms() {
 void log_info(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
+    if (g_log_file) {
+        va_list ap2;
+        va_copy(ap2, ap);
+        std::vfprintf(g_log_file, fmt, ap2);
+        std::fputc('\n', g_log_file);
+        std::fflush(g_log_file);
+        va_end(ap2);
+    }
     std::vfprintf(stdout, fmt, ap);
     std::fputc('\n', stdout);
     std::fflush(stdout);
@@ -158,6 +291,15 @@ void log_info(const char* fmt, ...) {
 void log_error(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
+    if (g_log_file) {
+        va_list ap2;
+        va_copy(ap2, ap);
+        std::fprintf(g_log_file, "[ERR] ");
+        std::vfprintf(g_log_file, fmt, ap2);
+        std::fputc('\n', g_log_file);
+        std::fflush(g_log_file);
+        va_end(ap2);
+    }
     std::fprintf(stderr, "[ERR] ");
     std::vfprintf(stderr, fmt, ap);
     std::fputc('\n', stderr);

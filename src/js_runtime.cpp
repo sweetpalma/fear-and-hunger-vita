@@ -438,11 +438,11 @@ bool JsRuntime::init() {
     rt_ = JS_NewRuntime();
     if (!rt_) return false;
 #ifdef PLATFORM_VITA
-    JS_SetMemoryLimit(rt_, 160 * 1024 * 1024); // 160 MB JS heap cap for Vita RAM budget
+    JS_SetMemoryLimit(rt_, 128 * 1024 * 1024); // 128 MB JS heap cap inside 180 MB newlib heap
 #else
     JS_SetMemoryLimit(rt_, 512 * 1024 * 1024);
 #endif
-    JS_SetMaxStackSize(rt_, 2 * 1024 * 1024);
+    JS_SetMaxStackSize(rt_, 1536 * 1024); // 1.5 MB JS stack (safe inside 4 MB Vita main thread stack)
 
     ctx_ = JS_NewContext(rt_);
     if (!ctx_) return false;

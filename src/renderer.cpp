@@ -30,7 +30,7 @@ bool Renderer::init(int logical_w, int logical_h, bool headless) {
 #ifdef PLATFORM_VITA
     int win_w = 960;
     int win_h = 544;
-    uint32_t win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_FULLSCREEN;
+    uint32_t win_flags = SDL_WINDOW_SHOWN;
 #else
     int win_w = logical_w_;
     int win_h = logical_h_;

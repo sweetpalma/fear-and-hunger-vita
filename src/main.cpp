@@ -9,6 +9,14 @@
 #include <string>
 #include <vector>
 
+#ifdef PLATFORM_VITA
+#include <psp2/kernel/processmgr.h>
+// Vita default main thread stack is only 256 KB (too small for QuickJS parsing/eval).
+// Reserve 4 MB stack and 180 MB newlib heap (leaving ~80+ MB for GXM/SDL2 VRAM/system).
+int _newlib_heap_size_user = 180 * 1024 * 1024;
+unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
+#endif
+
 namespace {
 
 int sdl_key_to_dom_keycode(SDL_Keycode sym) {
@@ -59,6 +67,7 @@ int controller_btn_to_dom_keycode(uint8_t btn) {
 
 int main(int argc, char** argv) {
     std::string game_dir_override;
+    std::string pak_override;
     std::string dump_frame_path;
     bool headless = false;
     int max_frames = 0;
@@ -69,6 +78,8 @@ int main(int argc, char** argv) {
             headless = true;
         } else if (arg == "--game-dir" && i + 1 < argc) {
             game_dir_override = argv[++i];
+        } else if (arg == "--pak" && i + 1 < argc) {
+            pak_override = argv[++i];
         } else if (arg == "--frames" && i + 1 < argc) {
             max_frames = std::atoi(argv[++i]);
         } else if (arg == "--dump-frame" && i + 1 < argc) {
@@ -76,8 +87,18 @@ int main(int argc, char** argv) {
         }
     }
 
-    platform::init(game_dir_override);
+    platform::init(game_dir_override, pak_override);
     platform::log_info("Fear & Hunger QuickJS Runtime starting (game_dir=%s)", platform::game_dir().c_str());
+
+    if (!headless) {
+        if (SDL_Init(0) < 0) {
+            platform::log_error("SDL_Init(0) failed: %s", SDL_GetError());
+#ifdef PLATFORM_VITA
+            sceKernelExitProcess(1);
+#endif
+            return 1;
+        }
+    }
 
     // Load game font (Eczar-Regular.ttf or fallback mplus-1m-regular.ttf)
     std::string font_path = platform::resolve_game_path("fonts/Eczar-Regular.ttf");
@@ -208,6 +229,10 @@ int main(int argc, char** argv) {
     js.shutdown();
     audio.shutdown();
     renderer.shutdown();
+    platform::shutdown();
     if (!headless) SDL_Quit();
+#ifdef PLATFORM_VITA
+    sceKernelExitProcess(0);
+#endif
     return 0;
 }

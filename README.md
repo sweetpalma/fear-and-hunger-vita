@@ -11,14 +11,14 @@ A lightweight C++17 + **QuickJS** + **SDL2** runtime that executes RPG Maker MV 
 
 ---
 
-## 1. Prepare Game Assets
-From your legally owned copy in `data/game/www/`, generate a clean, decrypted bundle (leaves `data/game/` untouched):
+## 1. Prepare Game Assets (Single-File `game.pak` Recommended for PS Vita)
+From your legally owned copy in `data/game/www/`, generate a clean, decrypted bundle and pack all ~2,811 files into a **single `build/game.pak` file** (leaves `data/game/` untouched):
 
 ```bash
-python3 tools/prep_assets.py
+python3 tools/prep_assets.py --pack build/game.pak
 ```
 
-This creates `build/game_data/` (~818 MB), decrypts `.rpgmvp`/`.rpgmvo` into `.png`/`.ogg`, disables desktop-only `Archeia_Steamworks`, and strips `.psd`/`.DS_Store` junk.
+Packing into `game.pak` turns 2,811 small files into **1 single file** for fast USB/FTP transfer to the Vita and faster runtime loading with zero decompression overhead.
 
 ---
 
@@ -53,7 +53,7 @@ Output: `build/vita/FearAndHunger.vpk`
 
 ### Installing on PS Vita / Vita3K
 1. Install `build/vita/FearAndHunger.vpk` via VitaShell (or Vita3K).
-2. Copy the contents of `build/game_data/` to `ux0:data/fearandhunger/www/` on your Vita.
+2. Copy the single file `build/game.pak` to `ux0:data/fearandhunger/game.pak` on your Vita (no need to copy the 2,800+ loose files!).
 3. Save data is written to `ux0:data/fearandhunger/save/`.
 
 ### PS Vita Controls

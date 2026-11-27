@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import shutil
+import struct
 import sys
 from pathlib import Path
 
@@ -51,10 +52,48 @@ def patch_plugins_js(src_path: Path, dst_path: Path) -> None:
     print(f"  Patched plugins.js (disabled desktop plugins: {', '.join(disabled) or 'none'})")
 
 
+def pack_directory(src_dir: Path, pak_path: Path) -> None:
+    """Pack all files under src_dir into a single FHPAK001 archive (zero CPU overhead on Vita)."""
+    pak_path.parent.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for root, dirs, files in os.walk(src_dir):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(files):
+            if name in SKIP_NAMES:
+                continue
+            full = Path(root) / name
+            rel = full.relative_to(src_dir).as_posix()
+            entries.append((rel, full))
+
+    with open(pak_path, "wb") as out:
+        # Reserve 24-byte header: magic(8) + count(u32) + reserved(u32) + toc_offset(u64)
+        out.write(b"\x00" * 24)
+        toc = []
+        for rel, full in entries:
+            data = full.read_bytes()
+            offset = out.tell()
+            out.write(data)
+            toc.append((rel.encode("utf-8"), offset, len(data)))
+
+        toc_offset = out.tell()
+        for rel_b, offset, size in toc:
+            out.write(struct.pack("<H", len(rel_b)))
+            out.write(rel_b)
+            out.write(struct.pack("<QQ", offset, size))
+
+        out.seek(0)
+        out.write(b"FHPAK001")
+        out.write(struct.pack("<IIQ", len(toc), 0, toc_offset))
+
+    pak_mb = pak_path.stat().st_size / (1024 * 1024)
+    print(f"  Packed {len(entries)} files into single archive: {pak_path} ({pak_mb:.1f} MB)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare Fear & Hunger assets for QuickJS/Vita")
     parser.add_argument("--src", default="data/game/www", help="Source RPG Maker MV www directory")
     parser.add_argument("--dst", default="build/game_data", help="Output directory")
+    parser.add_argument("--pack", default="", help="Also pack into a single-file FHPAK archive (e.g. build/game.pak)")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output files")
     args = parser.parse_args()
 
@@ -144,6 +183,8 @@ def main() -> int:
         f"({stats['skipped_bytes'] / (1024*1024):.1f} MB saved)\n"
         f"  Output bundle size:                 {stats['total_out_bytes'] / (1024*1024):.1f} MB"
     )
+    if args.pack:
+        pack_directory(dst_root, Path(args.pack).resolve())
     return 0
 
 

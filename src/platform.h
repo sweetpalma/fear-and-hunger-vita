@@ -6,7 +6,8 @@
 
 namespace platform {
 
-void init(const std::string& game_dir_override = "");
+void init(const std::string& game_dir_override = "", const std::string& pak_override = "");
+void shutdown();
 const std::string& game_dir();
 const std::string& save_dir();
 const std::string& shim_path();
