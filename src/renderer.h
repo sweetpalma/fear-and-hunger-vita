@@ -1,0 +1,65 @@
+#pragma once
+
+#include "canvas2d.h"
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+struct SDL_Window;
+struct SDL_Renderer;
+struct SDL_Texture;
+
+class Renderer {
+public:
+    Renderer() = default;
+    ~Renderer();
+
+    bool init(int logical_w, int logical_h, bool headless);
+    void shutdown();
+
+    void begin_frame();
+    void draw_canvas(int canvas_id, const Canvas2D& canvas,
+                     float sx, float sy, float sw, float sh,
+                     float dx, float dy, float dw, float dh,
+                     float alpha, float rotation_rad,
+                     float pivot_x, float pivot_y,
+                     uint32_t tint_rgb, int blend_mode);
+    void draw_solid_rect(float x, float y, float w, float h, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+    void end_frame();
+
+    void release_texture(int canvas_id);
+    bool dump_frame_bmp(const std::string& path) const;
+
+    int logical_width() const { return logical_w_; }
+    int logical_height() const { return logical_h_; }
+    bool is_headless() const { return headless_; }
+
+private:
+    struct CachedTex {
+        SDL_Texture* tex = nullptr;
+        int w = 0;
+        int h = 0;
+        uint64_t version = 0;
+        uint64_t last_used_frame = 0;
+        size_t bytes = 0;
+    };
+
+    SDL_Texture* sync_texture(int canvas_id, const Canvas2D& canvas);
+    void evict_textures_if_needed();
+
+    bool headless_ = false;
+    int logical_w_ = 816;
+    int logical_h_ = 624;
+    uint64_t frame_num_ = 0;
+    size_t vram_bytes_ = 0;
+    static constexpr size_t kMaxVramBytes = 64 * 1024 * 1024; // 64 MB budget (safe for Vita 128 MB VRAM)
+
+    SDL_Window* window_ = nullptr;
+    SDL_Renderer* sdl_renderer_ = nullptr;
+    std::unordered_map<int, CachedTex> tex_cache_;
+
+    // Headless software framebuffer (RGBA8888)
+    std::vector<uint8_t> fb_;
+};

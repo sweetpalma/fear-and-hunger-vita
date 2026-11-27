@@ -1,0 +1,27 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace platform {
+
+void init(const std::string& game_dir_override = "");
+const std::string& game_dir();
+const std::string& save_dir();
+const std::string& shim_path();
+
+std::string resolve_game_path(const std::string& rel_path);
+bool file_exists(const std::string& full_path);
+bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out);
+bool read_file_text(const std::string& full_path, std::string& out);
+bool write_file_bytes(const std::string& full_path, const uint8_t* data, size_t len);
+bool write_file_text(const std::string& full_path, const std::string& text);
+bool delete_file(const std::string& full_path);
+void ensure_dir(const std::string& dir_path);
+
+double now_ms();
+void log_info(const char* fmt, ...);
+void log_error(const char* fmt, ...);
+
+} // namespace platform

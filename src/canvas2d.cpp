@@ -1,0 +1,580 @@
+#include "canvas2d.h"
+#include "platform.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
+
+namespace {
+
+struct FontData {
+    std::vector<uint8_t> ttf;
+    stbtt_fontinfo info{};
+    bool loaded = false;
+};
+
+FontData g_font;
+
+uint32_t next_utf8(const std::string& s, size_t& i) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) { ++i; return c; }
+    if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+        uint32_t cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
+        i += 2;
+        return cp;
+    }
+    if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+        uint32_t cp = ((c & 0x0F) << 12) |
+                      ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
+                      (static_cast<unsigned char>(s[i + 2]) & 0x3F);
+        i += 3;
+        return cp;
+    }
+    if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+        uint32_t cp = ((c & 0x07) << 18) |
+                      ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
+                      ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
+                      (static_cast<unsigned char>(s[i + 3]) & 0x3F);
+        i += 4;
+        return cp;
+    }
+    ++i;
+    return '?';
+}
+
+inline uint8_t clamp_u8(int v) {
+    return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+}
+
+} // namespace
+
+RGBA Gradient::sample(float t) const {
+    if (stops.empty()) return {0, 0, 0, 0};
+    if (t <= stops.front().offset) return stops.front().color;
+    if (t >= stops.back().offset) return stops.back().color;
+    for (size_t i = 0; i + 1 < stops.size(); ++i) {
+        if (t >= stops[i].offset && t <= stops[i + 1].offset) {
+            float span = stops[i + 1].offset - stops[i].offset;
+            float f = span > 1e-6f ? (t - stops[i].offset) / span : 0.0f;
+            const auto& a = stops[i].color;
+            const auto& b = stops[i + 1].color;
+            return {
+                clamp_u8(static_cast<int>(a.r + (b.r - a.r) * f)),
+                clamp_u8(static_cast<int>(a.g + (b.g - a.g) * f)),
+                clamp_u8(static_cast<int>(a.b + (b.b - a.b) * f)),
+                clamp_u8(static_cast<int>(a.a + (b.a - a.a) * f))
+            };
+        }
+    }
+    return stops.back().color;
+}
+
+bool Canvas2D::load_default_font(const std::string& ttf_path) {
+    if (!platform::read_file_bytes(ttf_path, g_font.ttf)) {
+        platform::log_error("Failed to read font: %s", ttf_path.c_str());
+        return false;
+    }
+    int offset = stbtt_GetFontOffsetForIndex(g_font.ttf.data(), 0);
+    if (!stbtt_InitFont(&g_font.info, g_font.ttf.data(), offset)) {
+        platform::log_error("Failed to init stb_truetype font: %s", ttf_path.c_str());
+        return false;
+    }
+    g_font.loaded = true;
+    platform::log_info("Loaded font: %s", ttf_path.c_str());
+    return true;
+}
+
+Canvas2D::Canvas2D(int w, int h) {
+    resize(w, h);
+}
+
+void Canvas2D::resize(int w, int h) {
+    width_ = std::max(0, w);
+    height_ = std::max(0, h);
+    pixels_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
+    ++version_;
+}
+
+bool Canvas2D::load_from_image_file(const std::string& full_path) {
+    std::vector<uint8_t> bytes;
+    if (!platform::read_file_bytes(full_path, bytes)) {
+        return false;
+    }
+    int w = 0, h = 0, ch = 0;
+    unsigned char* img = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &ch, 4);
+    if (!img) {
+        platform::log_error("stbi_load failed for %s: %s", full_path.c_str(), stbi_failure_reason());
+        return false;
+    }
+    width_ = w;
+    height_ = h;
+    pixels_.assign(img, img + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+    stbi_image_free(img);
+    ++version_;
+    return true;
+}
+
+void Canvas2D::save() {
+    stack_.push_back(state_);
+}
+
+void Canvas2D::restore() {
+    if (!stack_.empty()) {
+        state_ = stack_.back();
+        stack_.pop_back();
+    }
+}
+
+RGBA Canvas2D::parse_css_color(const std::string& raw) {
+    std::string s;
+    for (char c : raw) {
+        if (!std::isspace(static_cast<unsigned char>(c))) {
+            s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+    }
+    if (s.empty() || s == "transparent") return {0, 0, 0, 0};
+    if (s == "black") return {0, 0, 0, 255};
+    if (s == "white") return {255, 255, 255, 255};
+    if (s == "red") return {255, 0, 0, 255};
+    if (s == "green") return {0, 128, 0, 255};
+    if (s == "blue") return {0, 0, 255, 255};
+    if (s == "yellow") return {255, 255, 0, 255};
+
+    if (s[0] == '#') {
+        unsigned int val = 0;
+        if (s.size() == 4) {
+            int r = std::strtol(s.substr(1, 1).c_str(), nullptr, 16) * 17;
+            int g = std::strtol(s.substr(2, 1).c_str(), nullptr, 16) * 17;
+            int b = std::strtol(s.substr(3, 1).c_str(), nullptr, 16) * 17;
+            return {clamp_u8(r), clamp_u8(g), clamp_u8(b), 255};
+        } else if (s.size() == 7) {
+            std::sscanf(s.c_str() + 1, "%x", &val);
+            return {
+                static_cast<uint8_t>((val >> 16) & 0xFF),
+                static_cast<uint8_t>((val >> 8) & 0xFF),
+                static_cast<uint8_t>(val & 0xFF),
+                255
+            };
+        } else if (s.size() == 9) {
+            std::sscanf(s.c_str() + 1, "%x", &val);
+            return {
+                static_cast<uint8_t>((val >> 24) & 0xFF),
+                static_cast<uint8_t>((val >> 16) & 0xFF),
+                static_cast<uint8_t>((val >> 8) & 0xFF),
+                static_cast<uint8_t>(val & 0xFF)
+            };
+        }
+    }
+    if (s.rfind("rgba(", 0) == 0) {
+        int r = 0, g = 0, b = 0;
+        float a = 1.0f;
+        if (std::sscanf(s.c_str(), "rgba(%d,%d,%d,%f)", &r, &g, &b, &a) == 4) {
+            return {clamp_u8(r), clamp_u8(g), clamp_u8(b), clamp_u8(static_cast<int>(a * 255.0f + 0.5f))};
+        }
+    }
+    if (s.rfind("rgb(", 0) == 0) {
+        int r = 0, g = 0, b = 0;
+        if (std::sscanf(s.c_str(), "rgb(%d,%d,%d)", &r, &g, &b) == 3) {
+            return {clamp_u8(r), clamp_u8(g), clamp_u8(b), 255};
+        }
+    }
+    return {255, 255, 255, 255};
+}
+
+void Canvas2D::set_fill_color(const std::string& css) {
+    state_.use_fill_gradient = false;
+    state_.fill_color = parse_css_color(css);
+}
+
+void Canvas2D::set_fill_gradient(const Gradient& g) {
+    state_.use_fill_gradient = true;
+    state_.fill_gradient = g;
+}
+
+void Canvas2D::set_stroke_color(const std::string& css) {
+    state_.stroke_color = parse_css_color(css);
+}
+
+void Canvas2D::set_global_alpha(float a) {
+    state_.global_alpha = std::max(0.0f, std::min(1.0f, a));
+}
+
+void Canvas2D::set_line_width(float w) {
+    state_.line_width = std::max(0.5f, w);
+}
+
+void Canvas2D::set_font(const std::string& css_font) {
+    // Parse "<size>px" from CSS font string like "28px GameFont" or "italic 24px GameFont"
+    size_t px = css_font.find("px");
+    if (px != std::string::npos) {
+        size_t start = px;
+        while (start > 0 && (std::isdigit(static_cast<unsigned char>(css_font[start - 1])) || css_font[start - 1] == '.')) {
+            --start;
+        }
+        float sz = std::strtof(css_font.substr(start, px - start).c_str(), nullptr);
+        if (sz > 1.0f && sz < 256.0f) state_.font_size = sz;
+    }
+}
+
+void Canvas2D::set_text_align(const std::string& align) { state_.text_align = align; }
+void Canvas2D::set_text_baseline(const std::string& baseline) { state_.text_baseline = baseline; }
+
+void Canvas2D::set_composite(const std::string& op) {
+    if (op == "copy") state_.composite = CompositeOp::Copy;
+    else if (op == "destination-out") state_.composite = CompositeOp::DestinationOut;
+    else if (op == "source-atop") state_.composite = CompositeOp::SourceAtop;
+    else if (op == "lighter") state_.composite = CompositeOp::Lighter;
+    else if (op == "multiply") state_.composite = CompositeOp::Multiply;
+    else if (op == "screen") state_.composite = CompositeOp::Screen;
+    else state_.composite = CompositeOp::SourceOver;
+}
+
+void Canvas2D::set_clip_rect(int x, int y, int w, int h) {
+    state_.has_clip = true;
+    state_.clip_x = x;
+    state_.clip_y = y;
+    state_.clip_w = w;
+    state_.clip_h = h;
+}
+
+void Canvas2D::blend_pixel(int x, int y, RGBA src) {
+    if (x < 0 || y < 0 || x >= width_ || y >= height_) return;
+    if (state_.has_clip) {
+        if (x < state_.clip_x || y < state_.clip_y ||
+            x >= state_.clip_x + state_.clip_w || y >= state_.clip_y + state_.clip_h) {
+            return;
+        }
+    }
+    uint8_t* dst = &pixels_[(static_cast<size_t>(y) * width_ + x) * 4];
+    float sa = (src.a / 255.0f) * state_.global_alpha;
+
+    switch (state_.composite) {
+        case CompositeOp::Copy: {
+            dst[0] = src.r;
+            dst[1] = src.g;
+            dst[2] = src.b;
+            dst[3] = clamp_u8(static_cast<int>(sa * 255.0f + 0.5f));
+            return;
+        }
+        case CompositeOp::DestinationOut: {
+            float keep = 1.0f - sa;
+            dst[3] = clamp_u8(static_cast<int>(dst[3] * keep + 0.5f));
+            return;
+        }
+        case CompositeOp::Lighter: {
+            if (sa <= 0.0f) return;
+            dst[0] = clamp_u8(static_cast<int>(dst[0] + src.r * sa));
+            dst[1] = clamp_u8(static_cast<int>(dst[1] + src.g * sa));
+            dst[2] = clamp_u8(static_cast<int>(dst[2] + src.b * sa));
+            dst[3] = clamp_u8(static_cast<int>(dst[3] + 255.0f * sa));
+            return;
+        }
+        case CompositeOp::SourceAtop: {
+            if (dst[3] == 0 || sa <= 0.0f) return;
+            float inv = 1.0f - sa;
+            dst[0] = clamp_u8(static_cast<int>(src.r * sa + dst[0] * inv));
+            dst[1] = clamp_u8(static_cast<int>(src.g * sa + dst[1] * inv));
+            dst[2] = clamp_u8(static_cast<int>(src.b * sa + dst[2] * inv));
+            return;
+        }
+        case CompositeOp::Multiply: {
+            if (sa <= 0.0f) return;
+            float mr = (dst[0] * src.r) / 255.0f;
+            float mg = (dst[1] * src.g) / 255.0f;
+            float mb = (dst[2] * src.b) / 255.0f;
+            float inv = 1.0f - sa;
+            dst[0] = clamp_u8(static_cast<int>(mr * sa + dst[0] * inv));
+            dst[1] = clamp_u8(static_cast<int>(mg * sa + dst[1] * inv));
+            dst[2] = clamp_u8(static_cast<int>(mb * sa + dst[2] * inv));
+            return;
+        }
+        case CompositeOp::Screen: {
+            if (sa <= 0.0f) return;
+            float sr = 255.0f - ((255.0f - dst[0]) * (255.0f - src.r)) / 255.0f;
+            float sg = 255.0f - ((255.0f - dst[1]) * (255.0f - src.g)) / 255.0f;
+            float sb = 255.0f - ((255.0f - dst[2]) * (255.0f - src.b)) / 255.0f;
+            float inv = 1.0f - sa;
+            dst[0] = clamp_u8(static_cast<int>(sr * sa + dst[0] * inv));
+            dst[1] = clamp_u8(static_cast<int>(sg * sa + dst[1] * inv));
+            dst[2] = clamp_u8(static_cast<int>(sb * sa + dst[2] * inv));
+            return;
+        }
+        case CompositeOp::SourceOver:
+        default: {
+            if (sa <= 0.0f) return;
+            if (sa >= 0.999f) {
+                dst[0] = src.r;
+                dst[1] = src.g;
+                dst[2] = src.b;
+                dst[3] = 255;
+                return;
+            }
+            float da = dst[3] / 255.0f;
+            float out_a = sa + da * (1.0f - sa);
+            if (out_a <= 1e-6f) {
+                dst[0] = dst[1] = dst[2] = dst[3] = 0;
+                return;
+            }
+            float inv = (1.0f - sa) * da;
+            dst[0] = clamp_u8(static_cast<int>((src.r * sa + dst[0] * inv) / out_a + 0.5f));
+            dst[1] = clamp_u8(static_cast<int>((src.g * sa + dst[1] * inv) / out_a + 0.5f));
+            dst[2] = clamp_u8(static_cast<int>((src.b * sa + dst[2] * inv) / out_a + 0.5f));
+            dst[3] = clamp_u8(static_cast<int>(out_a * 255.0f + 0.5f));
+            return;
+        }
+    }
+}
+
+void Canvas2D::clear_rect(float x, float y, float w, float h) {
+    int x0 = std::max(0, static_cast<int>(std::floor(x)));
+    int y0 = std::max(0, static_cast<int>(std::floor(y)));
+    int x1 = std::min(width_, static_cast<int>(std::ceil(x + w)));
+    int y1 = std::min(height_, static_cast<int>(std::ceil(y + h)));
+    for (int py = y0; py < y1; ++py) {
+        if (x1 > x0) {
+            std::memset(&pixels_[(static_cast<size_t>(py) * width_ + x0) * 4], 0, static_cast<size_t>(x1 - x0) * 4);
+        }
+    }
+    ++version_;
+}
+
+void Canvas2D::fill_rect(float x, float y, float w, float h) {
+    int x0 = std::max(0, static_cast<int>(std::floor(x)));
+    int y0 = std::max(0, static_cast<int>(std::floor(y)));
+    int x1 = std::min(width_, static_cast<int>(std::ceil(x + w)));
+    int y1 = std::min(height_, static_cast<int>(std::ceil(y + h)));
+
+    if (!state_.use_fill_gradient) {
+        for (int py = y0; py < y1; ++py) {
+            for (int px = x0; px < x1; ++px) {
+                blend_pixel(px, py, state_.fill_color);
+            }
+        }
+    } else {
+        const auto& g = state_.fill_gradient;
+        float dx = g.x1 - g.x0;
+        float dy = g.y1 - g.y0;
+        float len2 = dx * dx + dy * dy;
+        for (int py = y0; py < y1; ++py) {
+            for (int px = x0; px < x1; ++px) {
+                float t = 0.0f;
+                if (g.is_radial) {
+                    float dist = std::hypot(px - g.x1, py - g.y1);
+                    float span = g.r1 - g.r0;
+                    t = span > 1e-6f ? (dist - g.r0) / span : 1.0f;
+                } else if (len2 > 1e-6f) {
+                    t = ((px - g.x0) * dx + (py - g.y0) * dy) / len2;
+                }
+                t = std::max(0.0f, std::min(1.0f, t));
+                blend_pixel(px, py, g.sample(t));
+            }
+        }
+    }
+    ++version_;
+}
+
+void Canvas2D::stroke_rect(float x, float y, float w, float h) {
+    float lw = std::max(1.0f, state_.line_width);
+    RGBA saved = state_.fill_color;
+    bool saved_grad = state_.use_fill_gradient;
+    state_.use_fill_gradient = false;
+    state_.fill_color = state_.stroke_color;
+    fill_rect(x, y, w, lw);
+    fill_rect(x, y + h - lw, w, lw);
+    fill_rect(x, y, lw, h);
+    fill_rect(x + w - lw, y, lw, h);
+    state_.fill_color = saved;
+    state_.use_fill_gradient = saved_grad;
+}
+
+void Canvas2D::fill_circle(float cx, float cy, float radius) {
+    if (radius <= 0.0f) return;
+    int x0 = std::max(0, static_cast<int>(std::floor(cx - radius)));
+    int y0 = std::max(0, static_cast<int>(std::floor(cy - radius)));
+    int x1 = std::min(width_, static_cast<int>(std::ceil(cx + radius)));
+    int y1 = std::min(height_, static_cast<int>(std::ceil(cy + radius)));
+    float r2 = radius * radius;
+    const auto& g = state_.fill_gradient;
+    for (int py = y0; py < y1; ++py) {
+        for (int px = x0; px < x1; ++px) {
+            float dx = px + 0.5f - cx;
+            float dy = py + 0.5f - cy;
+            float d2 = dx * dx + dy * dy;
+            if (d2 <= r2) {
+                RGBA c = state_.fill_color;
+                if (state_.use_fill_gradient) {
+                    float dist = std::sqrt(d2);
+                    float span = g.r1 - g.r0;
+                    float t = span > 1e-6f ? (dist - g.r0) / span : 1.0f;
+                    c = g.sample(std::max(0.0f, std::min(1.0f, t)));
+                }
+                blend_pixel(px, py, c);
+            }
+        }
+    }
+    ++version_;
+}
+
+void Canvas2D::draw_image(const Canvas2D& src,
+                          float sx, float sy, float sw, float sh,
+                          float dx, float dy, float dw, float dh) {
+    if (src.width_ <= 0 || src.height_ <= 0 || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+
+    int x0 = std::max(0, static_cast<int>(std::floor(dx)));
+    int y0 = std::max(0, static_cast<int>(std::floor(dy)));
+    int x1 = std::min(width_, static_cast<int>(std::ceil(dx + dw)));
+    int y1 = std::min(height_, static_cast<int>(std::ceil(dy + dh)));
+
+    float scale_x = sw / dw;
+    float scale_y = sh / dh;
+
+    // Fast path for 1:1 SourceOver/Copy blit
+    for (int py = y0; py < y1; ++py) {
+        int src_y = static_cast<int>(std::floor(sy + (py - dy) * scale_y));
+        if (src_y < 0 || src_y >= src.height_) continue;
+        for (int px = x0; px < x1; ++px) {
+            int src_x = static_cast<int>(std::floor(sx + (px - dx) * scale_x));
+            if (src_x < 0 || src_x >= src.width_) continue;
+            const uint8_t* sp = &src.pixels_[(static_cast<size_t>(src_y) * src.width_ + src_x) * 4];
+            if (sp[3] == 0 && state_.composite == CompositeOp::SourceOver) continue;
+            blend_pixel(px, py, {sp[0], sp[1], sp[2], sp[3]});
+        }
+    }
+    ++version_;
+}
+
+float Canvas2D::measure_text(const std::string& text) const {
+    if (!g_font.loaded || text.empty()) {
+        return static_cast<float>(text.size()) * state_.font_size * 0.55f;
+    }
+    float scale = stbtt_ScaleForPixelHeight(&g_font.info, state_.font_size);
+    float total = 0.0f;
+    size_t i = 0;
+    uint32_t prev = 0;
+    while (i < text.size()) {
+        uint32_t cp = next_utf8(text, i);
+        int adv = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&g_font.info, static_cast<int>(cp), &adv, &lsb);
+        if (prev) {
+            total += stbtt_GetCodepointKernAdvance(&g_font.info, static_cast<int>(prev), static_cast<int>(cp)) * scale;
+        }
+        total += adv * scale;
+        prev = cp;
+    }
+    return total;
+}
+
+void Canvas2D::draw_text_impl(const std::string& text, float x, float y, float max_width, RGBA color, bool is_stroke) {
+    if (!g_font.loaded || text.empty()) return;
+
+    float measured = measure_text(text);
+    float x_scale = 1.0f;
+    if (max_width > 0.0f && measured > max_width && measured > 1.0f) {
+        x_scale = max_width / measured;
+        measured = max_width;
+    }
+
+    float start_x = x;
+    if (state_.text_align == "center") start_x -= measured * 0.5f;
+    else if (state_.text_align == "right" || state_.text_align == "end") start_x -= measured;
+
+    float scale = stbtt_ScaleForPixelHeight(&g_font.info, state_.font_size);
+    int ascent = 0, descent = 0, line_gap = 0;
+    stbtt_GetFontVMetrics(&g_font.info, &ascent, &descent, &line_gap);
+
+    float baseline_y = y;
+    if (state_.text_baseline == "top") baseline_y = y + ascent * scale;
+    else if (state_.text_baseline == "middle") baseline_y = y + (ascent + descent) * 0.5f * scale;
+    else if (state_.text_baseline == "bottom") baseline_y = y + descent * scale;
+
+    float pen_x = start_x;
+    size_t i = 0;
+    uint32_t prev = 0;
+    int outline = is_stroke ? std::max(1, static_cast<int>(std::round(state_.line_width * 0.45f))) : 0;
+
+    while (i < text.size()) {
+        uint32_t cp = next_utf8(text, i);
+        if (prev) {
+            pen_x += stbtt_GetCodepointKernAdvance(&g_font.info, static_cast<int>(prev), static_cast<int>(cp)) * scale * x_scale;
+        }
+        int adv = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&g_font.info, static_cast<int>(cp), &adv, &lsb);
+
+        int gw = 0, gh = 0, xoff = 0, yoff = 0;
+        unsigned char* bmp = stbtt_GetCodepointBitmap(&g_font.info, scale * x_scale, scale,
+                                                      static_cast<int>(cp), &gw, &gh, &xoff, &yoff);
+        if (bmp) {
+            int base_px = static_cast<int>(std::floor(pen_x)) + xoff;
+            int base_py = static_cast<int>(std::floor(baseline_y)) + yoff;
+            for (int gy = 0; gy < gh; ++gy) {
+                for (int gx = 0; gx < gw; ++gx) {
+                    uint8_t cov = bmp[gy * gw + gx];
+                    if (cov == 0) continue;
+                    RGBA px_col{color.r, color.g, color.b, static_cast<uint8_t>((color.a * cov) / 255)};
+                    if (outline == 0) {
+                        blend_pixel(base_px + gx, base_py + gy, px_col);
+                    } else {
+                        for (int oy = -outline; oy <= outline; ++oy) {
+                            for (int ox = -outline; ox <= outline; ++ox) {
+                                if (ox * ox + oy * oy <= outline * outline + 1) {
+                                    blend_pixel(base_px + gx + ox, base_py + gy + oy, px_col);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            stbtt_FreeBitmap(bmp, nullptr);
+        }
+        pen_x += adv * scale * x_scale;
+        prev = cp;
+    }
+    ++version_;
+}
+
+void Canvas2D::fill_text(const std::string& text, float x, float y, float max_width) {
+    draw_text_impl(text, x, y, max_width, state_.fill_color, false);
+}
+
+void Canvas2D::stroke_text(const std::string& text, float x, float y, float max_width) {
+    draw_text_impl(text, x, y, max_width, state_.stroke_color, true);
+}
+
+void Canvas2D::get_image_data(int x, int y, int w, int h, std::vector<uint8_t>& out) const {
+    out.assign(static_cast<size_t>(std::max(0, w)) * static_cast<size_t>(std::max(0, h)) * 4, 0);
+    for (int py = 0; py < h; ++py) {
+        int sy = y + py;
+        if (sy < 0 || sy >= height_) continue;
+        for (int px = 0; px < w; ++px) {
+            int sx = x + px;
+            if (sx < 0 || sx >= width_) continue;
+            const uint8_t* sp = &pixels_[(static_cast<size_t>(sy) * width_ + sx) * 4];
+            uint8_t* dp = &out[(static_cast<size_t>(py) * w + px) * 4];
+            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+        }
+    }
+}
+
+void Canvas2D::put_image_data(const uint8_t* data, int x, int y, int w, int h) {
+    if (!data) return;
+    for (int py = 0; py < h; ++py) {
+        int dy = y + py;
+        if (dy < 0 || dy >= height_) continue;
+        for (int px = 0; px < w; ++px) {
+            int dx = x + px;
+            if (dx < 0 || dx >= width_) continue;
+            const uint8_t* sp = &data[(static_cast<size_t>(py) * w + px) * 4];
+            uint8_t* dp = &pixels_[(static_cast<size_t>(dy) * width_ + dx) * 4];
+            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+        }
+    }
+    ++version_;
+}

@@ -1,0 +1,306 @@
+#include "renderer.h"
+#include "platform.h"
+
+#include <SDL.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+
+Renderer::~Renderer() {
+    shutdown();
+}
+
+bool Renderer::init(int logical_w, int logical_h, bool headless) {
+    logical_w_ = logical_w;
+    logical_h_ = logical_h;
+    headless_ = headless;
+
+    if (headless_) {
+        fb_.assign(static_cast<size_t>(logical_w_) * static_cast<size_t>(logical_h_) * 4, 0);
+        platform::log_info("Renderer initialized (headless %dx%d)", logical_w_, logical_h_);
+        return true;
+    }
+
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) < 0) {
+        platform::log_error("SDL_InitSubSystem(VIDEO) failed: %s", SDL_GetError());
+        return false;
+    }
+
+#ifdef PLATFORM_VITA
+    int win_w = 960;
+    int win_h = 544;
+    uint32_t win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_FULLSCREEN;
+#else
+    int win_w = logical_w_;
+    int win_h = logical_h_;
+    uint32_t win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
+#endif
+
+    window_ = SDL_CreateWindow("Fear & Hunger", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, win_flags);
+    if (!window_) {
+        platform::log_error("SDL_CreateWindow failed: %s", SDL_GetError());
+        return false;
+    }
+
+    sdl_renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!sdl_renderer_) {
+        sdl_renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
+    }
+    if (!sdl_renderer_) {
+        platform::log_error("SDL_CreateRenderer failed: %s", SDL_GetError());
+        return false;
+    }
+
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    SDL_RenderSetLogicalSize(sdl_renderer_, logical_w_, logical_h_);
+    SDL_SetRenderDrawBlendMode(sdl_renderer_, SDL_BLENDMODE_BLEND);
+    platform::log_info("Renderer initialized (SDL2 %dx%d -> logical %dx%d)", win_w, win_h, logical_w_, logical_h_);
+    return true;
+}
+
+void Renderer::shutdown() {
+    for (auto& kv : tex_cache_) {
+        if (kv.second.tex) SDL_DestroyTexture(kv.second.tex);
+    }
+    tex_cache_.clear();
+    vram_bytes_ = 0;
+
+    if (sdl_renderer_) {
+        SDL_DestroyRenderer(sdl_renderer_);
+        sdl_renderer_ = nullptr;
+    }
+    if (window_) {
+        SDL_DestroyWindow(window_);
+        window_ = nullptr;
+    }
+}
+
+void Renderer::release_texture(int canvas_id) {
+    auto it = tex_cache_.find(canvas_id);
+    if (it != tex_cache_.end()) {
+        if (it->second.tex) SDL_DestroyTexture(it->second.tex);
+        vram_bytes_ = (vram_bytes_ >= it->second.bytes) ? (vram_bytes_ - it->second.bytes) : 0;
+        tex_cache_.erase(it);
+    }
+}
+
+void Renderer::evict_textures_if_needed() {
+    while (vram_bytes_ > kMaxVramBytes && tex_cache_.size() > 8) {
+        auto oldest = tex_cache_.end();
+        for (auto it = tex_cache_.begin(); it != tex_cache_.end(); ++it) {
+            if (it->second.last_used_frame < frame_num_) {
+                if (oldest == tex_cache_.end() || it->second.last_used_frame < oldest->second.last_used_frame) {
+                    oldest = it;
+                }
+            }
+        }
+        if (oldest == tex_cache_.end()) break;
+        if (oldest->second.tex) SDL_DestroyTexture(oldest->second.tex);
+        vram_bytes_ = (vram_bytes_ >= oldest->second.bytes) ? (vram_bytes_ - oldest->second.bytes) : 0;
+        tex_cache_.erase(oldest);
+    }
+}
+
+SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
+    if (!sdl_renderer_ || canvas.width() <= 0 || canvas.height() <= 0) return nullptr;
+
+    auto& entry = tex_cache_[canvas_id];
+    if (!entry.tex || entry.w != canvas.width() || entry.h != canvas.height()) {
+        if (entry.tex) {
+            SDL_DestroyTexture(entry.tex);
+            vram_bytes_ = (vram_bytes_ >= entry.bytes) ? (vram_bytes_ - entry.bytes) : 0;
+        }
+        entry.tex = SDL_CreateTexture(sdl_renderer_, SDL_PIXELFORMAT_ABGR8888,
+                                      SDL_TEXTUREACCESS_STREAMING, canvas.width(), canvas.height());
+        if (!entry.tex) return nullptr;
+        entry.w = canvas.width();
+        entry.h = canvas.height();
+        entry.bytes = static_cast<size_t>(entry.w) * static_cast<size_t>(entry.h) * 4;
+        entry.version = 0;
+        vram_bytes_ += entry.bytes;
+        evict_textures_if_needed();
+    }
+
+    if (entry.version != canvas.version()) {
+        SDL_UpdateTexture(entry.tex, nullptr, canvas.pixels(), canvas.width() * 4);
+        entry.version = canvas.version();
+    }
+    entry.last_used_frame = frame_num_;
+    return entry.tex;
+}
+
+void Renderer::begin_frame() {
+    ++frame_num_;
+    if (headless_) {
+        std::memset(fb_.data(), 0, fb_.size());
+        return;
+    }
+    if (sdl_renderer_) {
+        SDL_SetRenderDrawColor(sdl_renderer_, 0, 0, 0, 255);
+        SDL_RenderClear(sdl_renderer_);
+    }
+}
+
+void Renderer::draw_canvas(int canvas_id, const Canvas2D& canvas,
+                           float sx, float sy, float sw, float sh,
+                           float dx, float dy, float dw, float dh,
+                           float alpha, float rotation_rad,
+                           float pivot_x, float pivot_y,
+                           uint32_t tint_rgb, int blend_mode) {
+    if (alpha <= 0.001f || sw <= 0 || sh <= 0 || dw == 0 || dh == 0) return;
+
+    uint8_t tr = static_cast<uint8_t>((tint_rgb >> 16) & 0xFF);
+    uint8_t tg = static_cast<uint8_t>((tint_rgb >> 8) & 0xFF);
+    uint8_t tb = static_cast<uint8_t>(tint_rgb & 0xFF);
+    uint8_t a8 = static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, alpha)) * 255.0f + 0.5f);
+
+    if (headless_) {
+        // Software blit into headless framebuffer (axis-aligned fast path)
+        float abs_dw = std::abs(dw);
+        float abs_dh = std::abs(dh);
+        float x_start = dw >= 0 ? dx : dx + dw;
+        float y_start = dh >= 0 ? dy : dy + dh;
+        int x0 = std::max(0, static_cast<int>(std::floor(x_start)));
+        int y0 = std::max(0, static_cast<int>(std::floor(y_start)));
+        int x1 = std::min(logical_w_, static_cast<int>(std::ceil(x_start + abs_dw)));
+        int y1 = std::min(logical_h_, static_cast<int>(std::ceil(y_start + abs_dh)));
+        const uint8_t* spix = canvas.pixels();
+        int cw = canvas.width(), ch = canvas.height();
+        for (int py = y0; py < y1; ++py) {
+            int src_y = static_cast<int>(sy + ((py - y_start) / abs_dh) * sh);
+            if (src_y < 0 || src_y >= ch) continue;
+            for (int px = x0; px < x1; ++px) {
+                int src_x = static_cast<int>(sx + ((px - x_start) / abs_dw) * sw);
+                if (src_x < 0 || src_x >= cw) continue;
+                const uint8_t* sp = &spix[(static_cast<size_t>(src_y) * cw + src_x) * 4];
+                float sa = (sp[3] / 255.0f) * (a8 / 255.0f);
+                if (sa <= 0.0f) continue;
+                uint8_t sr = static_cast<uint8_t>((sp[0] * tr) / 255);
+                uint8_t sg = static_cast<uint8_t>((sp[1] * tg) / 255);
+                uint8_t sb = static_cast<uint8_t>((sp[2] * tb) / 255);
+                uint8_t* dp = &fb_[(static_cast<size_t>(py) * logical_w_ + px) * 4];
+                if (blend_mode == 1) { // ADD
+                    dp[0] = static_cast<uint8_t>(std::min(255, static_cast<int>(dp[0] + sr * sa)));
+                    dp[1] = static_cast<uint8_t>(std::min(255, static_cast<int>(dp[1] + sg * sa)));
+                    dp[2] = static_cast<uint8_t>(std::min(255, static_cast<int>(dp[2] + sb * sa)));
+                    dp[3] = 255;
+                } else {
+                    float inv = 1.0f - sa;
+                    dp[0] = static_cast<uint8_t>(sr * sa + dp[0] * inv);
+                    dp[1] = static_cast<uint8_t>(sg * sa + dp[1] * inv);
+                    dp[2] = static_cast<uint8_t>(sb * sa + dp[2] * inv);
+                    dp[3] = 255;
+                }
+            }
+        }
+        return;
+    }
+
+    SDL_Texture* tex = sync_texture(canvas_id, canvas);
+    if (!tex) return;
+
+    SDL_BlendMode sdl_blend = SDL_BLENDMODE_BLEND;
+    if (blend_mode == 1) sdl_blend = SDL_BLENDMODE_ADD;
+    else if (blend_mode == 2) sdl_blend = SDL_BLENDMODE_MOD;
+    SDL_SetTextureBlendMode(tex, sdl_blend);
+    SDL_SetTextureAlphaMod(tex, a8);
+    SDL_SetTextureColorMod(tex, tr, tg, tb);
+
+    SDL_Rect src_rect{
+        static_cast<int>(std::floor(sx)),
+        static_cast<int>(std::floor(sy)),
+        static_cast<int>(std::ceil(sw)),
+        static_cast<int>(std::ceil(sh))
+    };
+
+    SDL_RendererFlip flip = SDL_FLIP_NONE;
+    if (dw < 0) {
+        flip = static_cast<SDL_RendererFlip>(flip | SDL_FLIP_HORIZONTAL);
+        dx += dw;
+        dw = -dw;
+    }
+    if (dh < 0) {
+        flip = static_cast<SDL_RendererFlip>(flip | SDL_FLIP_VERTICAL);
+        dy += dh;
+        dh = -dh;
+    }
+
+    SDL_FRect dst_rect{dx, dy, dw, dh};
+    if (std::abs(rotation_rad) > 1e-4f || flip != SDL_FLIP_NONE) {
+        SDL_FPoint center{pivot_x, pivot_y};
+        double deg = static_cast<double>(rotation_rad) * (180.0 / 3.14159265358979323846);
+        SDL_RenderCopyExF(sdl_renderer_, tex, &src_rect, &dst_rect, deg, &center, flip);
+    } else {
+        SDL_RenderCopyF(sdl_renderer_, tex, &src_rect, &dst_rect);
+    }
+}
+
+void Renderer::draw_solid_rect(float x, float y, float w, float h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (a == 0 || w <= 0 || h <= 0) return;
+    if (headless_) {
+        int x0 = std::max(0, static_cast<int>(std::floor(x)));
+        int y0 = std::max(0, static_cast<int>(std::floor(y)));
+        int x1 = std::min(logical_w_, static_cast<int>(std::ceil(x + w)));
+        int y1 = std::min(logical_h_, static_cast<int>(std::ceil(y + h)));
+        float sa = a / 255.0f;
+        float inv = 1.0f - sa;
+        for (int py = y0; py < y1; ++py) {
+            for (int px = x0; px < x1; ++px) {
+                uint8_t* dp = &fb_[(static_cast<size_t>(py) * logical_w_ + px) * 4];
+                dp[0] = static_cast<uint8_t>(r * sa + dp[0] * inv);
+                dp[1] = static_cast<uint8_t>(g * sa + dp[1] * inv);
+                dp[2] = static_cast<uint8_t>(b * sa + dp[2] * inv);
+                dp[3] = 255;
+            }
+        }
+        return;
+    }
+    if (sdl_renderer_) {
+        SDL_SetRenderDrawBlendMode(sdl_renderer_, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(sdl_renderer_, r, g, b, a);
+        SDL_FRect rc{x, y, w, h};
+        SDL_RenderFillRectF(sdl_renderer_, &rc);
+    }
+}
+
+void Renderer::end_frame() {
+    if (!headless_ && sdl_renderer_) {
+        SDL_RenderPresent(sdl_renderer_);
+    }
+}
+
+bool Renderer::dump_frame_bmp(const std::string& path) const {
+    if (!headless_ || fb_.empty()) return false;
+    // Write a standard 24-bit BMP
+    int row_stride = ((logical_w_ * 3 + 3) / 4) * 4;
+    uint32_t img_size = static_cast<uint32_t>(row_stride * logical_h_);
+    uint32_t file_size = 54 + img_size;
+    uint8_t header[54] = {0};
+    header[0] = 'B'; header[1] = 'M';
+    std::memcpy(&header[2], &file_size, 4);
+    uint32_t off = 54; std::memcpy(&header[10], &off, 4);
+    uint32_t dib = 40; std::memcpy(&header[14], &dib, 4);
+    int32_t w = logical_w_, h = -logical_h_; // top-down
+    std::memcpy(&header[18], &w, 4);
+    std::memcpy(&header[22], &h, 4);
+    uint16_t planes = 1, bpp = 24;
+    std::memcpy(&header[26], &planes, 2);
+    std::memcpy(&header[28], &bpp, 2);
+    std::memcpy(&header[34], &img_size, 4);
+
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(reinterpret_cast<const char*>(header), 54);
+    std::vector<uint8_t> row(static_cast<size_t>(row_stride), 0);
+    for (int y = 0; y < logical_h_; ++y) {
+        for (int x = 0; x < logical_w_; ++x) {
+            const uint8_t* p = &fb_[(static_cast<size_t>(y) * logical_w_ + x) * 4];
+            row[x * 3 + 0] = p[2]; // B
+            row[x * 3 + 1] = p[1]; // G
+            row[x * 3 + 2] = p[0]; // R
+        }
+        f.write(reinterpret_cast<const char*>(row.data()), row_stride);
+    }
+    return f.good();
+}

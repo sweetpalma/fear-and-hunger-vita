@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""
+Prepare Fear & Hunger (RPG Maker MV) assets for the QuickJS / PS Vita runtime.
+
+Reads from `data/game/www` (read-only) and writes a clean, decrypted bundle to
+`build/game_data` (or a custom output directory):
+  - Decrypts .rpgmvp -> .png and .rpgmvo -> .ogg using System.json's encryptionKey
+  - Updates System.json (hasEncryptedImages = false, hasEncryptedAudio = false)
+  - Disables desktop-only Steamworks plugin (Archeia_Steamworks) in plugins.js
+  - Strips junk/non-runtime files (.DS_Store, __MACOSX, .psd, .xmp, .node, js_copies)
+"""
+
+import argparse
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+SKIP_DIRS = {"__MACOSX", "js_copies", "save"}
+SKIP_EXTS = {".psd", ".xmp", ".node"}
+SKIP_NAMES = {".DS_Store", "Thumbs.db", "greenworks.js"}
+
+RPGMV_HEADER_LEN = 16
+
+
+def decrypt_rpgmv_bytes(raw: bytes, key_bytes: bytes) -> bytes:
+    if len(raw) < RPGMV_HEADER_LEN * 2:
+        raise ValueError(f"Encrypted file too short ({len(raw)} bytes)")
+    # Strip the 16-byte fake RPGMV header, then XOR the first 16 payload bytes
+    body = bytearray(raw[RPGMV_HEADER_LEN:])
+    for i in range(RPGMV_HEADER_LEN):
+        body[i] ^= key_bytes[i]
+    return bytes(body)
+
+
+def patch_plugins_js(src_path: Path, dst_path: Path) -> None:
+    text = src_path.read_text(encoding="utf-8")
+    start = text.index("[")
+    end = text.rindex("]") + 1
+    plugins = json.loads(text[start:end])
+
+    disabled = []
+    for p in plugins:
+        if p.get("name") in ("Archeia_Steamworks", "OrangeGreenworks", "physical_attack_animation") and p.get("status"):
+            p["status"] = False
+            disabled.append(p["name"])
+
+    patched = text[:start] + json.dumps(plugins, ensure_ascii=False, separators=(",", ":")) + text[end:]
+    dst_path.write_text(patched, encoding="utf-8")
+    print(f"  Patched plugins.js (disabled desktop plugins: {', '.join(disabled) or 'none'})")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Prepare Fear & Hunger assets for QuickJS/Vita")
+    parser.add_argument("--src", default="data/game/www", help="Source RPG Maker MV www directory")
+    parser.add_argument("--dst", default="build/game_data", help="Output directory")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing output files")
+    args = parser.parse_args()
+
+    src_root = Path(args.src).resolve()
+    dst_root = Path(args.dst).resolve()
+
+    if not (src_root / "data" / "System.json").is_file():
+        print(f"ERROR: Could not find {src_root / 'data' / 'System.json'}", file=sys.stderr)
+        return 1
+
+    with open(src_root / "data" / "System.json", "r", encoding="utf-8") as f:
+        system_json = json.load(f)
+
+    enc_key_hex = system_json.get("encryptionKey", "")
+    key_bytes = bytes.fromhex(enc_key_hex) if enc_key_hex else b""
+    if system_json.get("hasEncryptedImages") or system_json.get("hasEncryptedAudio"):
+        if len(key_bytes) != 16:
+            print("ERROR: System.json indicates encryption, but encryptionKey is invalid.", file=sys.stderr)
+            return 1
+
+    print(f"Preparing assets:\n  Source: {src_root}\n  Output: {dst_root}")
+    dst_root.mkdir(parents=True, exist_ok=True)
+    (dst_root / "save").mkdir(exist_ok=True)
+
+    stats = {
+        "copied": 0,
+        "decrypted_img": 0,
+        "decrypted_aud": 0,
+        "skipped": 0,
+        "skipped_bytes": 0,
+        "total_out_bytes": 0,
+    }
+
+    for root, dirs, files in os.walk(src_root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        rel_dir = Path(root).relative_to(src_root)
+        out_dir = dst_root / rel_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        for name in files:
+            src_file = Path(root) / name
+            ext = src_file.suffix.lower()
+
+            if name in SKIP_NAMES or ext in SKIP_EXTS:
+                stats["skipped"] += 1
+                stats["skipped_bytes"] += src_file.stat().st_size
+                continue
+
+            if ext == ".rpgmvp":
+                dst_file = out_dir / (src_file.stem + ".png")
+                if args.force or not dst_file.exists():
+                    dec = decrypt_rpgmv_bytes(src_file.read_bytes(), key_bytes)
+                    if not dec.startswith(b"\x89PNG\r\n\x1a\n"):
+                        print(f"  WARN: Decrypted {src_file.name} does not start with PNG magic!", file=sys.stderr)
+                    dst_file.write_bytes(dec)
+                stats["decrypted_img"] += 1
+                stats["total_out_bytes"] += dst_file.stat().st_size
+            elif ext == ".rpgmvo":
+                dst_file = out_dir / (src_file.stem + ".ogg")
+                if args.force or not dst_file.exists():
+                    dec = decrypt_rpgmv_bytes(src_file.read_bytes(), key_bytes)
+                    if not dec.startswith(b"OggS"):
+                        print(f"  WARN: Decrypted {src_file.name} does not start with OggS magic!", file=sys.stderr)
+                    dst_file.write_bytes(dec)
+                stats["decrypted_aud"] += 1
+                stats["total_out_bytes"] += dst_file.stat().st_size
+            else:
+                dst_file = out_dir / name
+                if rel_dir == Path("data") and name == "System.json":
+                    system_json["hasEncryptedImages"] = False
+                    system_json["hasEncryptedAudio"] = False
+                    dst_file.write_text(json.dumps(system_json, ensure_ascii=False), encoding="utf-8")
+                elif rel_dir == Path("js") and name == "plugins.js":
+                    patch_plugins_js(src_file, dst_file)
+                else:
+                    if args.force or not dst_file.exists():
+                        shutil.copy2(src_file, dst_file)
+                stats["copied"] += 1
+                stats["total_out_bytes"] += dst_file.stat().st_size
+
+    print(
+        f"Done!\n"
+        f"  Decrypted images (.rpgmvp -> .png): {stats['decrypted_img']}\n"
+        f"  Decrypted audio  (.rpgmvo -> .ogg): {stats['decrypted_aud']}\n"
+        f"  Copied other files:                 {stats['copied']}\n"
+        f"  Skipped junk files:                 {stats['skipped']} "
+        f"({stats['skipped_bytes'] / (1024*1024):.1f} MB saved)\n"
+        f"  Output bundle size:                 {stats['total_out_bytes'] / (1024*1024):.1f} MB"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

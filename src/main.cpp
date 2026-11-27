@@ -1,0 +1,213 @@
+#include "audio.h"
+#include "canvas2d.h"
+#include "js_runtime.h"
+#include "platform.h"
+#include "renderer.h"
+
+#include <SDL.h>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace {
+
+int sdl_key_to_dom_keycode(SDL_Keycode sym) {
+    switch (sym) {
+        case SDLK_RETURN: case SDLK_KP_ENTER: return 13;
+        case SDLK_SPACE: return 32;
+        case SDLK_ESCAPE: return 27;
+        case SDLK_LSHIFT: case SDLK_RSHIFT: return 16;
+        case SDLK_LCTRL: case SDLK_RCTRL: return 17;
+        case SDLK_LALT: case SDLK_RALT: return 18;
+        case SDLK_LEFT: return 37;
+        case SDLK_UP: return 38;
+        case SDLK_RIGHT: return 39;
+        case SDLK_DOWN: return 40;
+        case SDLK_PAGEUP: return 33;
+        case SDLK_PAGEDOWN: return 34;
+        case SDLK_z: return 90;
+        case SDLK_x: return 88;
+        case SDLK_w: return 87;
+        case SDLK_a: return 65;
+        case SDLK_s: return 83;
+        case SDLK_d: return 68;
+        case SDLK_q: return 81;
+        case SDLK_e: return 69;
+        default: return 0;
+    }
+}
+
+// PS Vita / GameController -> RPG Maker MV keycodes
+int controller_btn_to_dom_keycode(uint8_t btn) {
+    switch (btn) {
+        case SDL_CONTROLLER_BUTTON_A: return 90;            // Cross -> Z (OK)
+        case SDL_CONTROLLER_BUTTON_B: return 88;            // Circle -> X (Cancel)
+        case SDL_CONTROLLER_BUTTON_X: return 16;            // Square -> Shift (Dash)
+        case SDL_CONTROLLER_BUTTON_Y: return 27;            // Triangle -> Esc (Menu)
+        case SDL_CONTROLLER_BUTTON_START: return 27;        // Start -> Menu
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return 33; // L -> PageUp
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return 34;// R -> PageDown
+        case SDL_CONTROLLER_BUTTON_DPAD_UP: return 38;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return 40;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return 37;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return 39;
+        default: return 0;
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::string game_dir_override;
+    std::string dump_frame_path;
+    bool headless = false;
+    int max_frames = 0;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--headless") {
+            headless = true;
+        } else if (arg == "--game-dir" && i + 1 < argc) {
+            game_dir_override = argv[++i];
+        } else if (arg == "--frames" && i + 1 < argc) {
+            max_frames = std::atoi(argv[++i]);
+        } else if (arg == "--dump-frame" && i + 1 < argc) {
+            dump_frame_path = argv[++i];
+        }
+    }
+
+    platform::init(game_dir_override);
+    platform::log_info("Fear & Hunger QuickJS Runtime starting (game_dir=%s)", platform::game_dir().c_str());
+
+    // Load game font (Eczar-Regular.ttf or fallback mplus-1m-regular.ttf)
+    std::string font_path = platform::resolve_game_path("fonts/Eczar-Regular.ttf");
+    if (!platform::file_exists(font_path)) {
+        font_path = platform::resolve_game_path("fonts/mplus-1m-regular.ttf");
+    }
+    Canvas2D::load_default_font(font_path);
+
+    Renderer renderer;
+    if (!renderer.init(816, 624, headless)) {
+        return 1;
+    }
+
+    AudioEngine audio;
+    audio.init(headless);
+
+    JsRuntime js(renderer, audio);
+    if (!js.init()) {
+        platform::log_error("Failed to initialize QuickJS runtime");
+        return 1;
+    }
+
+    // 1. Load JS bootstrap shim
+    if (!js.eval_file(platform::shim_path(), "bootstrap.js")) {
+        platform::log_error("Failed to load bootstrap.js from %s", platform::shim_path().c_str());
+        return 1;
+    }
+
+    // 2. Load RPG Maker MV core scripts (in index.html order, skipping pixi.js!)
+    const std::vector<std::string> core_scripts = {
+        "js/libs/lz-string.js",
+        "js/rpg_core.js"
+    };
+    for (const auto& s : core_scripts) {
+        if (!js.eval_file(platform::resolve_game_path(s), s)) return 1;
+    }
+
+    // Patch rpg_core.js (Canvas renderer + native WebAudio)
+    js.eval_string("window.__patchRpgCore();", "<patchRpgCore>");
+
+    const std::vector<std::string> mv_scripts = {
+        "js/rpg_managers.js",
+        "js/rpg_objects.js",
+        "js/rpg_scenes.js",
+        "js/rpg_sprites.js",
+        "js/rpg_windows.js",
+        "js/plugins.js",
+        "js/main.js"
+    };
+    for (const auto& s : mv_scripts) {
+        if (!js.eval_file(platform::resolve_game_path(s), s)) {
+            platform::log_error("Error loading %s", s.c_str());
+            return 1;
+        }
+    }
+
+    platform::log_info("All core scripts & plugins loaded! Triggering window.onload -> Scene_Boot...");
+    js.trigger_onload();
+
+    // Open first available game controller (PS Vita controls or desktop gamepad)
+    SDL_GameController* pad = nullptr;
+    if (!headless && SDL_NumJoysticks() > 0 && SDL_IsGameController(0)) {
+        pad = SDL_GameControllerOpen(0);
+    }
+
+    bool running = true;
+    int frame = 0;
+    double virtual_ms = platform::now_ms();
+    bool stick_left = false, stick_right = false, stick_up = false, stick_down = false;
+
+    while (running) {
+        if (!headless) {
+            SDL_Event ev;
+            while (SDL_PollEvent(&ev)) {
+                if (ev.type == SDL_QUIT) {
+                    running = false;
+                } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                    int kc = sdl_key_to_dom_keycode(ev.key.keysym.sym);
+                    if (kc) js.dispatch_key(true, kc);
+                } else if (ev.type == SDL_KEYUP) {
+                    int kc = sdl_key_to_dom_keycode(ev.key.keysym.sym);
+                    if (kc) js.dispatch_key(false, kc);
+                } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+                    int kc = controller_btn_to_dom_keycode(ev.cbutton.button);
+                    if (kc) js.dispatch_key(true, kc);
+                } else if (ev.type == SDL_CONTROLLERBUTTONUP) {
+                    int kc = controller_btn_to_dom_keycode(ev.cbutton.button);
+                    if (kc) js.dispatch_key(false, kc);
+                } else if (ev.type == SDL_CONTROLLERAXISMOTION) {
+                    constexpr int kDeadzone = 12000;
+                    if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX) {
+                        bool l = ev.caxis.value < -kDeadzone;
+                        bool r = ev.caxis.value > kDeadzone;
+                        if (l != stick_left) { stick_left = l; js.dispatch_key(l, 37); }
+                        if (r != stick_right) { stick_right = r; js.dispatch_key(r, 39); }
+                    } else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
+                        bool u = ev.caxis.value < -kDeadzone;
+                        bool d = ev.caxis.value > kDeadzone;
+                        if (u != stick_up) { stick_up = u; js.dispatch_key(u, 38); }
+                        if (d != stick_down) { stick_down = d; js.dispatch_key(d, 40); }
+                    }
+                } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
+                    js.dispatch_pointer("mousedown", ev.button.x, ev.button.y);
+                } else if (ev.type == SDL_MOUSEBUTTONUP) {
+                    js.dispatch_pointer("mouseup", ev.button.x, ev.button.y);
+                }
+            }
+            js.tick_frame(platform::now_ms());
+            SDL_Delay(16);
+        } else {
+            virtual_ms += 16.6667;
+            js.tick_frame(virtual_ms);
+        }
+
+        ++frame;
+        if (max_frames > 0 && frame >= max_frames) {
+            break;
+        }
+    }
+
+    if (!dump_frame_path.empty()) {
+        if (renderer.dump_frame_bmp(dump_frame_path)) {
+            platform::log_info("Saved frame dump to %s", dump_frame_path.c_str());
+        }
+    }
+
+    if (pad) SDL_GameControllerClose(pad);
+    js.shutdown();
+    audio.shutdown();
+    renderer.shutdown();
+    if (!headless) SDL_Quit();
+    return 0;
+}
