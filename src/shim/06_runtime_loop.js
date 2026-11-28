@@ -716,6 +716,83 @@
         if (typeof global.Scene_Battle === 'function' && global.Scene_Battle.prototype.updateTKMfilters) {
             global.Scene_Battle.prototype.updateTKMfilters = function() {};
         }
+
+        // --- Eliminate 80ms/frame A* pathfinding stall when guards chase player (YEP_EventChasePlayer) ---
+        // During findDirectionTo(), RPG Maker MV calls canPass() -> eventsXyNt() ~2,000 times, each scanning
+        // all 300+ map events linearly (~600,000 checks + 2,000 array/closure allocs per step!).
+        // Build a 1-shot O(1) spatial hash of non-through events for the duration of findDirectionTo(),
+        // cap event A* searchLimit at 8, and add a brief cooldown if a chasing guard is blocked.
+        if (typeof global.Game_Map === 'function' && typeof global.Game_Character === 'function') {
+            var _emptyArr = [];
+            var _fastOcc = null;
+            var _fastOccMap = null;
+
+            global.Game_Map.prototype.eventsXyNt = function(x, y) {
+                if (_fastOcc && this === _fastOccMap) {
+                    return _fastOcc[(x & 0x3FF) | ((y & 0x3FF) << 10)] || _emptyArr;
+                }
+                var evs = this.events();
+                var res = null;
+                for (var i = 0; i < evs.length; i++) {
+                    var e = evs[i];
+                    if (e._x === x && e._y === y && !e._through) {
+                        if (!res) res = [e];
+                        else res.push(e);
+                    }
+                }
+                return res || _emptyArr;
+            };
+
+            var _origFindDir = global.Game_Character.prototype.findDirectionTo;
+            global.Game_Character.prototype.findDirectionTo = function(goalX, goalY) {
+                if (!global.$gameMap) return _origFindDir.call(this, goalX, goalY);
+                var prevOcc = _fastOcc;
+                var prevMap = _fastOccMap;
+                var occ = Object.create(null);
+                var evs = global.$gameMap.events();
+                for (var i = 0; i < evs.length; i++) {
+                    var e = evs[i];
+                    if (e && !e._through) {
+                        var k = (e._x & 0x3FF) | ((e._y & 0x3FF) << 10);
+                        var bucket = occ[k];
+                        if (!bucket) occ[k] = [e];
+                        else bucket.push(e);
+                    }
+                }
+                _fastOcc = occ;
+                _fastOccMap = global.$gameMap;
+                try {
+                    return _origFindDir.call(this, goalX, goalY);
+                } finally {
+                    _fastOcc = prevOcc;
+                    _fastOccMap = prevMap;
+                }
+            };
+
+            if (typeof global.Game_Event === 'function') {
+                global.Game_Event.prototype.searchLimit = function() {
+                    return 8;
+                };
+                if (global.Game_Event.prototype.updateChaseMovement) {
+                    var _origChaseMove = global.Game_Event.prototype.updateChaseMovement;
+                    global.Game_Event.prototype.updateChaseMovement = function() {
+                        if (this._stopCount > 0 && this._chasePlayer) {
+                            var direction = this.findDirectionTo(global.$gamePlayer.x, global.$gamePlayer.y);
+                            if (direction > 0) {
+                                this.moveStraight(direction);
+                                if (!this.isMovementSucceeded()) {
+                                    this._stopCount = -6;
+                                }
+                            } else {
+                                this._stopCount = -8;
+                            }
+                            return;
+                        }
+                        return _origChaseMove.call(this);
+                    };
+                }
+            }
+        }
         var MVGraphics = global.Graphics;
         if (typeof MVGraphics !== 'undefined') {
             MVGraphics.isFontLoaded = function() { return true; };
