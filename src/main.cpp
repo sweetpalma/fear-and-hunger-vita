@@ -159,7 +159,9 @@ int main(int argc, char** argv) {
         }
     }
 
+    double t_boot0 = platform::now_ms();
     platform::init(game_dir_override, pak_override);
+    double t_plat = platform::now_ms();
 #ifdef PLATFORM_VITA
     // Reserve Hermes GC segment pool BEFORE vitaGL / SDL2 allocates user RAM memblocks
     ensure_hermes_pool();
@@ -167,7 +169,10 @@ int main(int argc, char** argv) {
                        static_cast<unsigned>((g_hermes_num_segs * kHermesSegSize) / (1024 * 1024)),
                        static_cast<unsigned>(g_hermes_pool_base));
 #endif
+    double t_pool = platform::now_ms();
     platform::log_info("Fear & Hunger Static Hermes AOT Runtime starting (game_dir=%s)", platform::game_dir().c_str());
+    platform::log_info("[BootProf] platform::init=%.1fms hermes_pool=%.1fms (t=%.1fms)",
+                       t_plat - t_boot0, t_pool - t_plat, t_pool);
 
     if (!headless) {
         if (SDL_Init(0) < 0) {
@@ -178,6 +183,7 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    double t_sdl = platform::now_ms();
 
     // Load game font (Eczar-Regular.ttf or fallback mplus-1m-regular.ttf)
     std::string font_path = platform::resolve_game_path("fonts/Eczar-Regular.ttf");
@@ -185,11 +191,13 @@ int main(int argc, char** argv) {
         font_path = platform::resolve_game_path("fonts/mplus-1m-regular.ttf");
     }
     Canvas2D::load_default_font(font_path);
+    double t_font = platform::now_ms();
 
     Renderer renderer;
     if (!renderer.init(816, 624, headless)) {
         return 1;
     }
+    double t_ren = platform::now_ms();
 
     AudioEngine audio;
 #ifdef PLATFORM_VITA
@@ -198,18 +206,23 @@ int main(int argc, char** argv) {
 #else
     audio.init(headless);
 #endif
+    double t_aud = platform::now_ms();
 
     JsRuntime js(renderer, audio);
     if (!js.init()) {
-        platform::log_error("Failed to initialize QuickJS runtime");
+        platform::log_error("Failed to initialize Static Hermes runtime");
         return 1;
     }
+    double t_js = platform::now_ms();
+    platform::log_info("[BootProf] SDL_Init=%.1fms font=%.1fms renderer=%.1fms audio=%.1fms hermes_init=%.1fms (t=%.1fms)",
+                       t_sdl - t_pool, t_font - t_sdl, t_ren - t_font, t_aud - t_ren, t_js - t_aud, t_js);
 
     // 1. Load JS bootstrap shim
     if (!js.eval_file(platform::shim_path(), "bootstrap.js")) {
         platform::log_error("Failed to load bootstrap.js from %s", platform::shim_path().c_str());
         return 1;
     }
+    double t_shim = platform::now_ms();
 
     // 2. Load RPG Maker MV core scripts (in index.html order, skipping pixi.js!)
     const std::vector<std::string> core_scripts = {
@@ -222,6 +235,7 @@ int main(int argc, char** argv) {
 
     // Patch rpg_core.js (Canvas renderer + native WebAudio)
     js.eval_string("window.__patchRpgCore();", "<patchRpgCore>");
+    double t_core = platform::now_ms();
 
     const std::vector<std::string> mv_scripts = {
         "js/rpg_managers.js",
@@ -233,14 +247,24 @@ int main(int argc, char** argv) {
         "js/main.js"
     };
     for (const auto& s : mv_scripts) {
+        double ts0 = platform::now_ms();
         if (!js.eval_file(platform::resolve_game_path(s), s)) {
             platform::log_error("Error loading %s", s.c_str());
             return 1;
         }
+        double ts1 = platform::now_ms();
+        if (ts1 - ts0 >= 20.0) {
+            platform::log_info("[BootProf] script %s=%.1fms", s.c_str(), ts1 - ts0);
+        }
     }
+    double t_mv = platform::now_ms();
 
+    platform::log_info("[BootProf] shim=%.1fms core=%.1fms mv+plugins=%.1fms (t=%.1fms)",
+                       t_shim - t_js, t_core - t_shim, t_mv - t_core, t_mv);
     platform::log_info("All core scripts & plugins loaded! Triggering window.onload -> Scene_Boot...");
     js.trigger_onload();
+    double t_onload = platform::now_ms();
+    platform::log_info("[BootProf] trigger_onload=%.1fms (t=%.1fms)", t_onload - t_mv, t_onload);
 
     // Open first available game controller (PS Vita controls or desktop gamepad)
     SDL_GameController* pad = nullptr;

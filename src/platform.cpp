@@ -37,6 +37,7 @@ static std::mutex g_pak_mu;
 static std::unordered_map<std::string, PakEntry> g_pak_index;
 
 static bool mount_pak(const std::string& pak_path) {
+    double t0 = now_ms();
     FILE* f = std::fopen(pak_path.c_str(), "rb");
     if (!f) return false;
 
@@ -70,11 +71,13 @@ static bool mount_pak(const std::string& pak_path) {
     }
 
     // Read the entire TOC in a single syscall instead of ~13,000 tiny freads
+    double t_read0 = now_ms();
     std::vector<uint8_t> toc_buf(toc_bytes);
     if (toc_bytes > 0 && std::fread(toc_buf.data(), 1, toc_bytes, f) != toc_bytes) {
         std::fclose(f);
         return false;
     }
+    double t_read1 = now_ms();
 
     g_pak_index.clear();
     g_pak_index.reserve(count);
@@ -97,6 +100,7 @@ static bool mount_pak(const std::string& pak_path) {
         }
         g_pak_index.emplace(std::move(rel), e);
     }
+    double t_idx1 = now_ms();
 
     g_pak_file = f;
 #ifdef PLATFORM_VITA
@@ -104,7 +108,10 @@ static bool mount_pak(const std::string& pak_path) {
     std::setvbuf(g_pak_file, nullptr, _IONBF, 0);
     g_pak_fd = sceIoOpen(pak_path.c_str(), SCE_O_RDONLY, 0);
 #endif
-    log_info("Mounted %s (%u files indexed, %u .fhtex)", pak_path.c_str(), count, fhtex_count);
+    double t_end = now_ms();
+    log_info("Mounted %s (%u files indexed, %u .fhtex) [BootProf: total=%.1fms toc_read=%.1fms(%uKB) toc_index=%.1fms]",
+             pak_path.c_str(), count, fhtex_count,
+             t_end - t0, t_read1 - t_read0, static_cast<unsigned>(toc_bytes / 1024), t_idx1 - t_read1);
     return true;
 }
 

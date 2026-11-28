@@ -158,23 +158,37 @@
             // Window and Spriteset canvases are still alive while the new scene allocates!
             // Here we deterministically destroy outgoing Window canvases, overwrite this._scene,
             // trim ImageCache, and run __native.gc() BEFORE the new scene's create() runs!
+            var _bootTransitions = 0;
             SceneManager.changeScene = function() {
                 if (this.isSceneChanging() && !this.isCurrentSceneBusy()) {
+                    var prof = _bootTransitions < 4;
+                    var t0 = prof ? __native.now() : 0;
+                    var fromName = (this._scene && this._scene.constructor) ? this._scene.constructor.name : 'none';
+                    var toName = (this._nextScene && this._nextScene.constructor) ? this._nextScene.constructor.name : 'none';
                     if (this._scene) {
                         this._scene.terminate();
                         this._scene.detachReservation();
                         this._previousClass = this._scene.constructor;
                         _destroySceneWindows(this._scene);
                     }
+                    var t1 = prof ? __native.now() : 0;
                     this._scene = this._nextScene;
                     if (this._scene) {
                         _trimImageCacheLRU(12);
                         __native.gc();
+                        var t2 = prof ? __native.now() : 0;
                         this._scene.attachReservation();
                         this._scene.create();
+                        var t3 = prof ? __native.now() : 0;
                         this._nextScene = null;
                         this._sceneStarted = false;
                         this.onSceneCreate();
+                        if (prof) {
+                            _bootTransitions++;
+                            console.log('[BootProf] changeScene ' + fromName + '->' + toName +
+                                ': term=' + (t1 - t0).toFixed(1) + 'ms gc=' + (t2 - t1).toFixed(1) +
+                                'ms create=' + (t3 - t2).toFixed(1) + 'ms (t=' + t3.toFixed(1) + 'ms)');
+                        }
                     }
                     if (this._exiting) {
                         this.terminate();
@@ -904,6 +918,95 @@
                 }
             }
         });
+
+        // --- Boot Phase Profiler (DataManager.isDatabaseLoaded, notetags, Scene_Boot -> Title) ---
+        if (typeof DataManager !== 'undefined') {
+            var _dmNoteProf = {};
+            var _wrapNotetagFn = function(obj, fnName, label) {
+                if (!obj || typeof obj[fnName] !== 'function') return;
+                var orig = obj[fnName];
+                obj[fnName] = function() {
+                    var t0 = __native.now();
+                    var res = orig.apply(this, arguments);
+                    var dt = __native.now() - t0;
+                    _dmNoteProf[label] = (_dmNoteProf[label] || 0) + dt;
+                    return res;
+                };
+            };
+            // Wrap all DataManager.process*Notetags / process*Tags functions dynamically
+            for (var dmKey in DataManager) {
+                if (typeof DataManager[dmKey] === 'function' &&
+                    (dmKey.indexOf('process') === 0 || dmKey.indexOf('Notetag') !== -1 || dmKey.indexOf('notetag') !== -1)) {
+                    _wrapNotetagFn(DataManager, dmKey, 'DM.' + dmKey);
+                }
+            }
+            if (typeof global.VictorEngine === 'object' && global.VictorEngine) {
+                _wrapNotetagFn(global.VictorEngine, 'loadParameters', 'VE.loadParameters');
+                _wrapNotetagFn(global.VictorEngine, 'loadNotetags', 'VE.loadNotetags');
+            }
+            var _origIsDbLoaded = DataManager.isDatabaseLoaded;
+            var _dbLoadedLogged = false;
+            var _dbFirstReadyCheckMs = 0;
+            DataManager.isDatabaseLoaded = function() {
+                if (!_dbLoadedLogged) {
+                    var t0 = __native.now();
+                    if (!_dbFirstReadyCheckMs) _dbFirstReadyCheckMs = t0;
+                    var ready = _origIsDbLoaded.call(this);
+                    var dt = __native.now() - t0;
+                    if (dt >= 25 || ready) {
+                        var parts = [];
+                        for (var k in _dmNoteProf) {
+                            if (_dmNoteProf[k] >= 5) {
+                                parts.push(k + '=' + _dmNoteProf[k].toFixed(0) + 'ms');
+                            }
+                        }
+                        parts.sort(function(a, b) {
+                            return parseFloat(b.split('=')[1]) - parseFloat(a.split('=')[1]);
+                        });
+                        console.log('[BootProf] isDatabaseLoaded(ready=' + !!ready + '): call=' + dt.toFixed(1) +
+                            'ms (t=' + __native.now().toFixed(1) + 'ms) topNotetags=[' + parts.slice(0, 12).join(', ') + ']');
+                        if (ready) _dbLoadedLogged = true;
+                    }
+                    return ready;
+                }
+                return _origIsDbLoaded.call(this);
+            };
+        }
+        if (typeof global.Scene_Boot === 'function') {
+            var _origBootStart = global.Scene_Boot.prototype.start;
+            global.Scene_Boot.prototype.start = function() {
+                var t0 = __native.now();
+                _origBootStart.call(this);
+                var t1 = __native.now();
+                console.log('[BootProf] Scene_Boot.start=' + (t1 - t0).toFixed(1) + 'ms (t=' + t1.toFixed(1) + 'ms)');
+            };
+        }
+        if (typeof global.Scene_Title === 'function') {
+            var _origTitleStart = global.Scene_Title.prototype.start;
+            global.Scene_Title.prototype.start = function() {
+                var t0 = __native.now();
+                _origTitleStart.call(this);
+                var t1 = __native.now();
+                global.__bootProfDone = true;
+                console.log('[BootProf] Scene_Title.start=' + (t1 - t0).toFixed(1) + 'ms TOTAL_TO_TITLE=' + t1.toFixed(1) + 'ms');
+            };
+        }
+        if (typeof global.Scene_Map === 'function') {
+            var _origMapStart = global.Scene_Map.prototype.start;
+            var _firstMapStartLogged = false;
+            global.Scene_Map.prototype.start = function() {
+                if (!_firstMapStartLogged) {
+                    _firstMapStartLogged = true;
+                    var t0 = __native.now();
+                    _origMapStart.call(this);
+                    var t1 = __native.now();
+                    console.log('[BootProf] First Scene_Map.start (map=' + (global.$gameMap ? global.$gameMap.mapId() : '?') +
+                        ')=' + (t1 - t0).toFixed(1) + 'ms (t=' + t1.toFixed(1) + 'ms)');
+                    return;
+                }
+                return _origMapStart.call(this);
+            };
+        }
 
         if (typeof global.onload === 'function') {
             global.onload();

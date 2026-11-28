@@ -192,13 +192,20 @@
         var self = this;
         var url = this._url;
         setTimeout(function() {
+            var t0 = __native.now();
             var text = __native.readText(url);
+            var t1 = __native.now();
             self.readyState = 4;
             if (text !== null && text !== undefined) {
                 self.status = 200;
                 self.responseText = text;
                 self.response = text;
                 if (typeof self.onload === 'function') self.onload();
+                var t2 = __native.now();
+                if ((t2 - t0) >= 15 || !global.__bootProfDone) {
+                    console.log('[BootProf] XHR ' + url + ': read=' + (t1 - t0).toFixed(1) +
+                        'ms parse+onLoad=' + (t2 - t1).toFixed(1) + 'ms (' + Math.round(text.length / 1024) + 'KB)');
+                }
             } else {
                 self.status = 404;
                 if (typeof self.onerror === 'function') self.onerror();

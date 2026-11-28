@@ -102,7 +102,10 @@ bool JsRuntime::eval_file(const std::string& full_path, const std::string& displ
 
     bool ok = false;
     eval_depth_++;
+    double t_eval0 = platform::now_ms();
+    bool is_aot = false;
     if (FhAotCreator creator = fh_find_aot_unit(key.c_str())) {
+        is_aot = true;
         try {
             rt_->evaluateSHUnit(creator);
             rt_->drainMicrotasks();
@@ -123,6 +126,11 @@ bool JsRuntime::eval_file(const std::string& full_path, const std::string& displ
         } else {
             ok = eval_string(code, key);
         }
+    }
+    double t_eval_dt = platform::now_ms() - t_eval0;
+    if (t_eval_dt >= 25.0) {
+        platform::log_info("[BootProf] eval_file(%s, %s)=%.1fms",
+                           key.c_str(), is_aot ? "AOT" : "JS", t_eval_dt);
     }
     eval_depth_--;
 
