@@ -161,10 +161,12 @@
             // Here we deterministically destroy outgoing Window canvases, overwrite this._scene,
             // trim ImageCache, and run __native.gc() BEFORE the new scene's create() runs!
             var _bootTransitions = 0;
+            var _scProf = { active: false, winBack: 0, winFrame: 0, drawText: 0, blt: 0, textCalls: 0, changeEndMs: 0, toName: '' };
+            global.__scProf = _scProf;
+
             SceneManager.changeScene = function() {
                 if (this.isSceneChanging() && !this.isCurrentSceneBusy()) {
-                    var prof = _bootTransitions < 4;
-                    var t0 = prof ? __native.now() : 0;
+                    var t0 = __native.now();
                     var fromName = (this._scene && this._scene.constructor) ? this._scene.constructor.name : 'none';
                     var toName = (this._nextScene && this._nextScene.constructor) ? this._nextScene.constructor.name : 'none';
                     if (this._scene) {
@@ -173,14 +175,14 @@
                         this._previousClass = this._scene.constructor;
                         _destroySceneWindows(this._scene);
                     }
-                    var t1 = prof ? __native.now() : 0;
+                    var t1 = __native.now();
                     this._scene = this._nextScene;
                     if (this._scene) {
                         var needGc = false;
                         if (fromName !== 'none' && fromName !== 'Scene_Boot') {
                             var heavyXfer = (fromName === 'Scene_Battle' || toName === 'Scene_Battle' ||
                                              (fromName === 'Scene_Map' && toName === 'Scene_Map'));
-                            if (heavyXfer || __native.memUsageMB() > 26 || __native.canvasStats().mb > 32) {
+                            if (heavyXfer || __native.memUsageMB() > 28 || __native.canvasStats().mb > 52) {
                                 needGc = true;
                             }
                         }
@@ -188,19 +190,28 @@
                             _trimImageCacheLRU(12);
                             __native.gc();
                         }
-                        var t2 = prof ? __native.now() : 0;
+                        var t2 = __native.now();
+                        _scProf.active = true;
+                        _scProf.winBack = 0; _scProf.winFrame = 0; _scProf.drawText = 0; _scProf.blt = 0; _scProf.textCalls = 0;
                         this._scene.attachReservation();
                         this._scene.create();
-                        var t3 = prof ? __native.now() : 0;
+                        _scProf.active = false;
+                        var t3 = __native.now();
                         this._nextScene = null;
                         this._sceneStarted = false;
                         this.onSceneCreate();
-                        if (prof) {
-                            _bootTransitions++;
-                            console.log('[BootProf] changeScene ' + fromName + '->' + toName +
-                                ': term=' + (t1 - t0).toFixed(1) + 'ms gc=' + (t2 - t1).toFixed(1) +
-                                'ms create=' + (t3 - t2).toFixed(1) + 'ms (t=' + t3.toFixed(1) + 'ms)');
-                        }
+                        _scProf.changeEndMs = t3;
+                        _scProf.toName = toName;
+                        var tag = (_bootTransitions < 4) ? '[BootProf]' : '[SceneProf]';
+                        _bootTransitions++;
+                        console.log(tag + ' changeScene ' + fromName + '->' + toName +
+                            ': term=' + (t1 - t0).toFixed(1) + 'ms gc=' + (t2 - t1).toFixed(1) +
+                            'ms create=' + (t3 - t2).toFixed(1) + 'ms' +
+                            ' [winBack=' + _scProf.winBack.toFixed(1) +
+                            ' winFrame=' + _scProf.winFrame.toFixed(1) +
+                            ' drawText=' + _scProf.drawText.toFixed(1) + '(' + _scProf.textCalls + ')' +
+                            ' blt=' + _scProf.blt.toFixed(1) + ']' +
+                            ' (t=' + t3.toFixed(1) + 'ms)');
                     }
                     if (this._exiting) {
                         this.terminate();
@@ -930,6 +941,75 @@
                 }
             }
         });
+
+        // --- Scene Transition Sub-Profiler (Window back/frame, drawText, blt, waitToStart) ---
+        if (typeof global.Window === 'function') {
+            if (global.Window.prototype._refreshBack) {
+                var _origWinBack = global.Window.prototype._refreshBack;
+                global.Window.prototype._refreshBack = function() {
+                    if (global.__scProf && global.__scProf.active) {
+                        var t0 = __native.now();
+                        _origWinBack.call(this);
+                        global.__scProf.winBack += (__native.now() - t0);
+                        return;
+                    }
+                    return _origWinBack.call(this);
+                };
+            }
+            if (global.Window.prototype._refreshFrame) {
+                var _origWinFrame = global.Window.prototype._refreshFrame;
+                global.Window.prototype._refreshFrame = function() {
+                    if (global.__scProf && global.__scProf.active) {
+                        var t0 = __native.now();
+                        _origWinFrame.call(this);
+                        global.__scProf.winFrame += (__native.now() - t0);
+                        return;
+                    }
+                    return _origWinFrame.call(this);
+                };
+            }
+        }
+        if (typeof global.Bitmap === 'function') {
+            if (global.Bitmap.prototype.drawText) {
+                var _origDrawText = global.Bitmap.prototype.drawText;
+                global.Bitmap.prototype.drawText = function() {
+                    if (global.__scProf && global.__scProf.active) {
+                        var t0 = __native.now();
+                        _origDrawText.apply(this, arguments);
+                        global.__scProf.drawText += (__native.now() - t0);
+                        global.__scProf.textCalls++;
+                        return;
+                    }
+                    return _origDrawText.apply(this, arguments);
+                };
+            }
+            if (global.Bitmap.prototype.blt) {
+                var _origProfBlt = global.Bitmap.prototype.blt;
+                global.Bitmap.prototype.blt = function() {
+                    if (global.__scProf && global.__scProf.active) {
+                        var t0 = __native.now();
+                        _origProfBlt.apply(this, arguments);
+                        global.__scProf.blt += (__native.now() - t0);
+                        return;
+                    }
+                    return _origProfBlt.apply(this, arguments);
+                };
+            }
+        }
+        if (typeof global.Scene_Base === 'function') {
+            var _origSbStart = global.Scene_Base.prototype.start;
+            global.Scene_Base.prototype.start = function() {
+                var t0 = __native.now();
+                _origSbStart.call(this);
+                if (global.__scProf && global.__scProf.changeEndMs > 0) {
+                    var waitMs = t0 - global.__scProf.changeEndMs;
+                    if (waitMs >= 20) {
+                        console.log('[SceneProf] ' + global.__scProf.toName + ' readyWait=' + waitMs.toFixed(1) + 'ms');
+                    }
+                    global.__scProf.changeEndMs = 0;
+                }
+            };
+        }
 
         // --- Boot Phase Profiler (DataManager.isDatabaseLoaded, notetags, Scene_Boot -> Title) ---
         if (typeof DataManager !== 'undefined') {

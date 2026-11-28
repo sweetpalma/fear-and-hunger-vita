@@ -1023,6 +1023,80 @@ void Canvas2D::draw_image(const Canvas2D& src,
     float scale_x = sw / dw;
     float scale_y = sh / dh;
 
+    // Fast 16.16 fixed-point integer scaled blit for RGBA8888 full-res (Window._refreshBack / _refreshFrame)
+    if (src.format_ == PixelFormat::RGBA8888 && !src.half_res_ &&
+        !state_.has_clip && state_.global_alpha >= 0.999f &&
+        (state_.composite == CompositeOp::SourceOver || state_.composite == CompositeOp::Copy)) {
+        const int32_t step_x = static_cast<int32_t>(scale_x * 65536.0f);
+        const int32_t start_ux = static_cast<int32_t>((sx + (x0 - dx) * scale_x) * 65536.0f);
+        const int src_w = src.width_;
+        const int src_h = src.height_;
+        const bool is_copy = (state_.composite == CompositeOp::Copy);
+        const uint8_t* src_base = src.pixels_.data();
+
+        // Clamp horizontal destination range so inner loop needs zero bounds checks
+        int rx0 = x0;
+        int rx1 = x1;
+        while (rx0 < rx1) {
+            int sx_i = (start_ux + (rx0 - x0) * step_x) >> 16;
+            if (sx_i >= 0 && sx_i < src_w) break;
+            ++rx0;
+        }
+        while (rx1 > rx0) {
+            int sx_i = (start_ux + (rx1 - 1 - x0) * step_x) >> 16;
+            if (sx_i >= 0 && sx_i < src_w) break;
+            --rx1;
+        }
+
+        if (rx0 < rx1) {
+            const int span = rx1 - rx0;
+            const int32_t row_ux0 = start_ux + (rx0 - x0) * step_x;
+            for (int py = y0; py < y1; ++py) {
+                int src_y = static_cast<int>(std::floor(sy + (py - dy) * scale_y));
+                if (src_y < 0 || src_y >= src_h) continue;
+                const uint32_t* srow = reinterpret_cast<const uint32_t*>(src_base + static_cast<size_t>(src_y) * src_w * 4);
+                uint32_t* drow = reinterpret_cast<uint32_t*>(&pixels_[(static_cast<size_t>(py) * width_ + rx0) * 4]);
+                int32_t ux = row_ux0;
+                if (is_copy) {
+                    for (int n = 0; n < span; ++n, ux += step_x) {
+                        drow[n] = srow[ux >> 16];
+                    }
+                } else {
+                    for (int n = 0; n < span; ++n, ux += step_x) {
+                        uint32_t spx = srow[ux >> 16];
+                        uint32_t sa = spx >> 24;
+                        if (sa == 0) continue;
+                        if (sa == 255) {
+                            drow[n] = spx;
+                        } else {
+                            uint32_t dpx = drow[n];
+                            if ((dpx >> 24) == 0) {
+                                drow[n] = spx;
+                            } else {
+                                uint32_t inv = 255 - sa;
+                                uint32_t sr = spx & 0xFF;
+                                uint32_t sg = (spx >> 8) & 0xFF;
+                                uint32_t sb = (spx >> 16) & 0xFF;
+                                uint32_t dr = dpx & 0xFF;
+                                uint32_t dg = (dpx >> 8) & 0xFF;
+                                uint32_t db = (dpx >> 16) & 0xFF;
+                                uint32_t da = dpx >> 24;
+                                uint32_t or_ = (sr * sa + dr * inv) >> 8;
+                                uint32_t og_ = (sg * sa + dg * inv) >> 8;
+                                uint32_t ob_ = (sb * sa + db * inv) >> 8;
+                                uint32_t oa_ = sa + ((da * inv) >> 8);
+                                if (oa_ > 255) oa_ = 255;
+                                drow[n] = or_ | (og_ << 8) | (ob_ << 16) | (oa_ << 24);
+                            }
+                        }
+                    }
+                }
+            }
+            mark_dirty(rx0, y0, rx1, y1);
+            return;
+        }
+    }
+
     for (int py = y0; py < y1; ++py) {
         int src_y = static_cast<int>(std::floor(sy + (py - dy) * scale_y));
         if (src_y < 0 || src_y >= src.height_) continue;
