@@ -180,14 +180,15 @@
                     if (this._scene) {
                         var needGc = false;
                         if (fromName !== 'none' && fromName !== 'Scene_Boot') {
-                            var heavyXfer = (fromName === 'Scene_Battle' || toName === 'Scene_Battle' ||
-                                             (fromName === 'Scene_Map' && toName === 'Scene_Map'));
-                            if (heavyXfer || __native.memUsageMB() > 28 || __native.canvasStats().mb > 52) {
+                            var battleXfer = (fromName === 'Scene_Battle' || toName === 'Scene_Battle');
+                            var mapXfer = (fromName === 'Scene_Map' && toName === 'Scene_Map');
+                            var canvasLimit = mapXfer ? 44 : 52;
+                            if (battleXfer || __native.memUsageMB() > 28 || __native.canvasStats().mb > canvasLimit) {
                                 needGc = true;
                             }
                         }
                         if (needGc) {
-                            _trimImageCacheLRU(12);
+                            _trimImageCacheLRU(16);
                             __native.gc();
                         }
                         var t2 = __native.now();
@@ -544,18 +545,18 @@
             };
         }
 
-        // Tighter viewport culling + 30Hz animation throttle for idle Sprite_Character events
+        // Unified viewport culling + 30Hz stationary throttle for Sprite_Character events
         if (typeof global.Sprite_Character === 'function') {
             var _origSprCharUpdate = global.Sprite_Character.prototype.update;
             var _sprCharTick = 0;
             global.Sprite_Character.prototype.update = function() {
                 var ch = this._character;
-                if (ch && ch instanceof global.Game_Event && this._vitaInited && typeof $gameMap !== 'undefined' && $gameMap) {
-                    var cx = $gameMap._displayX + 8.5;
-                    var cy = $gameMap._displayY + 6.5;
-                    var dx = ch._realX - cx;
-                    var dy = ch._realY - cy;
-                    if (dx < -10 || dx > 10 || dy < -8 || dy > 8) {
+                if (ch && ch._eventId !== undefined && this._vitaInited && global.$gameMap) {
+                    var dx = ch._realX - global.$gameMap._displayX;
+                    var dy = ch._realY - global.$gameMap._displayY;
+                    if ((dx < -2 || dx > 19 || dy < -2 || dy > 15) &&
+                        (!this._animationSprites || this._animationSprites.length === 0) &&
+                        !this._balloonSprite) {
                         this.visible = false;
                         return;
                     }
@@ -583,80 +584,45 @@
             };
         }
 
-        // Distance-based throttling + detailed profiling for Game_Map.updateEvents
+        // Distance-based throttling for Game_Map.updateEvents (no per-event JSI timer overhead!)
         if (typeof global.Game_Map === 'function') {
             var _vitaEvtFrame = 0;
-            var _evProf = { frames: 0, par: 0, near: 0, ce: 0, parCount: 0, nearCount: 0, topId: 0, topMs: 0 };
             global.Game_Map.prototype.updateEvents = function() {
                 _vitaEvtFrame++;
                 var cx = this._displayX + 8.5;
                 var cy = this._displayY + 6.5;
                 var events = this.events();
-                var tPar = 0, tNear = 0, parCnt = 0, nearCnt = 0;
+                var dense = events.length > 20;
+                var shiftHeld = (typeof global.Input === 'object' && global.Input && global.Input.isPressed('shift'));
                 for (var i = 0; i < events.length; i++) {
                     var ev = events[i];
                     if (!ev) continue;
                     var tr = ev._trigger;
                     if (tr === 3) {
-                        var ts = __native.now();
                         ev.update();
-                        var dt = __native.now() - ts;
-                        tPar += dt;
-                        parCnt++;
-                        if (dt > _evProf.topMs) { _evProf.topMs = dt; _evProf.topId = ev._eventId; }
                     } else if (tr === 4) {
-                        // Throttle parallel map events on dense maps to every 4th frame (staggered)
-                        if (events.length <= 20 || ((ev._eventId + _vitaEvtFrame) & 3) === 0) {
-                            var tsP = __native.now();
+                        // Stagger parallel map events on dense maps (every 8th frame; arrow_check #34 every 2nd when shift held)
+                        var mask = dense ? ((ev._eventId === 34 && shiftHeld) ? 1 : 7) : 0;
+                        if (mask === 0 || ((ev._eventId + _vitaEvtFrame) & mask) === 0) {
                             ev.update();
-                            var dtP = __native.now() - tsP;
-                            tPar += dtP;
-                            parCnt++;
-                            if (dtP > _evProf.topMs) { _evProf.topMs = dtP; _evProf.topId = ev._eventId; }
                         }
                     } else if (ev.isMoving() || ev.isJumping()) {
-                        var ts2 = __native.now();
                         ev.update();
-                        tNear += (__native.now() - ts2);
-                        nearCnt++;
                     } else {
                         var dx = ev._realX - cx;
                         var dy = ev._realY - cy;
                         if ((dx >= -11 && dx <= 11 && dy >= -9 && dy <= 9) || ((ev._eventId + _vitaEvtFrame) & 15) === 0) {
-                            var ts3 = __native.now();
                             ev.update();
-                            tNear += (__native.now() - ts3);
-                            nearCnt++;
                         }
                     }
                 }
-                var tCe0 = __native.now();
                 var ces = this._commonEvents;
-                // Fear & Hunger runs ~45 parallel common events (outfit checks, hunger, fear, etc.).
-                // Keep DASH (#88) at full rate and stagger the rest to 1/16 rate so Vita stays smooth.
+                // Keep DASH (#88) at full rate and stagger the rest to 1/16 rate
                 for (var j = 0; j < ces.length; j++) {
                     var ce = ces[j];
                     if (ce._commonEventId === 88 || ((j + _vitaEvtFrame) & 15) === 0) {
                         ce.update();
                     }
-                }
-                var tCe = __native.now() - tCe0;
-
-                _evProf.par += tPar;
-                _evProf.near += tNear;
-                _evProf.ce += tCe;
-                _evProf.parCount = parCnt;
-                _evProf.nearCount = nearCnt;
-                _evProf.frames++;
-                if (_evProf.frames >= 60) {
-                    var n = _evProf.frames;
-                    console.log('MapProf (map=' + this._mapId + ' totalEv=' + events.length +
-                        ' par=' + _evProf.parCount + ' near=' + _evProf.nearCount + '):' +
-                        ' par=' + (_evProf.par / n).toFixed(1) + 'ms' +
-                        ' near=' + (_evProf.near / n).toFixed(1) + 'ms' +
-                        ' ce=' + (_evProf.ce / n).toFixed(1) + 'ms' +
-                        ' slowestParEv=#' + _evProf.topId + '(' + _evProf.topMs.toFixed(1) + 'ms)');
-                    _evProf.frames = 0; _evProf.par = 0; _evProf.near = 0; _evProf.ce = 0; _evProf.topMs = 0; _evProf.topId = 0;
                 }
             };
         }
@@ -743,23 +709,12 @@
             global.Spriteset_Map.prototype.updateFogs = function() {};
         }
 
-        // Off-screen Sprite_Character culling (Map 74/77 have 156-231 event sprites, ~85% off-screen)
-        if (typeof global.Sprite_Character === 'function' && typeof global.Game_Event === 'function') {
-            var _origScUpdate = global.Sprite_Character.prototype.update;
-            global.Sprite_Character.prototype.update = function() {
-                var ch = this._character;
-                if (ch && ch._eventId !== undefined &&
-                    (!this._animationSprites || this._animationSprites.length === 0) &&
-                    !this._balloonSprite && global.$gameMap) {
-                    var dx = ch._realX - global.$gameMap._displayX;
-                    var dy = ch._realY - global.$gameMap._displayY;
-                    if (dx < -3 || dx > 20 || dy < -3 || dy > 16) {
-                        this.visible = false;
-                        return;
-                    }
-                }
-                _origScUpdate.call(this);
-            };
+        // Disable FilterController per-frame WebGL filter updates (native 2D renderer skips WebGL filters)
+        if (typeof global.Scene_Map === 'function' && global.Scene_Map.prototype.updateTKMfilters) {
+            global.Scene_Map.prototype.updateTKMfilters = function() {};
+        }
+        if (typeof global.Scene_Battle === 'function' && global.Scene_Battle.prototype.updateTKMfilters) {
+            global.Scene_Battle.prototype.updateTKMfilters = function() {};
         }
         var MVGraphics = global.Graphics;
         if (typeof MVGraphics !== 'undefined') {

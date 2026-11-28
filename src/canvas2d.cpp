@@ -26,6 +26,7 @@ struct FontData {
     int ascent = 0;
     int descent = 0;
     int line_gap = 0;
+    int ascii_adv[128] = {};
     bool loaded = false;
 };
 
@@ -172,6 +173,11 @@ bool Canvas2D::load_default_font(const std::string& ttf_path) {
         return false;
     }
     stbtt_GetFontVMetrics(&g_font.info, &g_font.ascent, &g_font.descent, &g_font.line_gap);
+    for (int cp = 0; cp < 128; ++cp) {
+        int adv = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&g_font.info, cp, &adv, &lsb);
+        g_font.ascii_adv[cp] = adv;
+    }
     g_glyph_cache.clear();
     g_font.loaded = true;
     platform::log_info("Loaded font: %s", ttf_path.c_str());
@@ -1120,16 +1126,15 @@ float Canvas2D::measure_text(const std::string& text) const {
     float scale = stbtt_ScaleForMappingEmToPixels(&g_font.info, state_.font_size);
     float total = 0.0f;
     size_t i = 0;
-    uint32_t prev = 0;
     while (i < text.size()) {
         uint32_t cp = next_utf8(text, i);
-        int adv = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&g_font.info, static_cast<int>(cp), &adv, &lsb);
-        if (prev) {
-            total += stbtt_GetCodepointKernAdvance(&g_font.info, static_cast<int>(prev), static_cast<int>(cp)) * scale;
+        if (cp < 128) {
+            total += g_font.ascii_adv[cp] * scale;
+        } else {
+            int adv = 0, lsb = 0;
+            stbtt_GetCodepointHMetrics(&g_font.info, static_cast<int>(cp), &adv, &lsb);
+            total += adv * scale;
         }
-        total += adv * scale;
-        prev = cp;
     }
     return total;
 }
