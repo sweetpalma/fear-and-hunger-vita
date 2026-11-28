@@ -2,6 +2,7 @@
 
 #include "audio.h"
 #include "canvas2d.h"
+#include "image_loader.h"
 #include "renderer.h"
 #include "tilemap_renderer.h"
 
@@ -36,6 +37,7 @@ public:
 
     Canvas2D* get_canvas(int id);
     int create_canvas(int w, int h);
+    int adopt_canvas(std::unique_ptr<Canvas2D> canvas);
     void destroy_canvas(int id);
     size_t canvas_count() const { return canvases_.size(); }
     size_t canvas_bytes() const;
@@ -43,13 +45,16 @@ public:
     Renderer& renderer() { return renderer_; }
     AudioEngine& audio() { return audio_; }
     TilemapRenderer& tilemap() { return tilemap_; }
+    ImageLoader& image_loader() { return image_loader_; }
 
 private:
     void install_native_bindings();
+    void flush_loaded_images();
 
     Renderer& renderer_;
     AudioEngine& audio_;
     TilemapRenderer tilemap_;
+    ImageLoader image_loader_;
     std::unique_ptr<facebook::hermes::HermesRuntime> rt_;
 
     int aot_units_loaded_ = 0;

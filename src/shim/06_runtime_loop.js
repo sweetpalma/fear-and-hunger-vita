@@ -78,47 +78,87 @@
                 if (e && e.stack) console.error(e.stack);
                 try { _origCatch.call(this, e); } catch (e2) {}
             };
-            // Cap ImageCache to 4 MPix (~16 MB) on Vita and free both _baseTexture & _image canvases
-            if (typeof global.ImageCache === 'function') {
-                global.ImageCache.limit = 4 * 1000 * 1000;
+            // Smart LRU ImageCache: cap at 6 MPix (~24 MB) and free native Canvas2D immediately on eviction
+            function _destroyBitmapNative(bmp) {
+                if (!bmp) return;
+                try {
+                    if (bmp.__baseTexture) bmp.__baseTexture.destroy();
+                    if (bmp._image && bmp._image._id) {
+                        __native.canvasDestroy(bmp._image._id);
+                        bmp._image._id = 0;
+                    }
+                    if (bmp.__canvas && bmp.__canvas._id) {
+                        __native.canvasDestroy(bmp.__canvas._id);
+                        bmp.__canvas._id = 0;
+                    }
+                } catch (e) {}
             }
-            function _evictNonSystemBitmaps() {
-                if (typeof ImageManager !== 'undefined' && ImageManager._imageCache && ImageManager._imageCache._items) {
-                    var items = ImageManager._imageCache._items;
-                    for (var k in items) {
-                        if (k.indexOf('img/system/') === -1) {
-                            var bmp = items[k] && items[k].bitmap;
-                            if (bmp) {
-                                try {
-                                    if (bmp.__baseTexture) bmp.__baseTexture.destroy();
-                                    if (bmp._image && bmp._image._id) {
-                                        __native.canvasDestroy(bmp._image._id);
-                                        bmp._image._id = 0;
-                                    }
-                                    if (bmp.__canvas && bmp.__canvas._id) {
-                                        __native.canvasDestroy(bmp.__canvas._id);
-                                        bmp.__canvas._id = 0;
-                                    }
-                                } catch (e) {}
-                            }
-                            delete items[k];
+
+            if (typeof global.ImageCache === 'function') {
+                global.ImageCache.limit = 6 * 1000 * 1000;
+                global.ImageCache.prototype._truncateCache = function() {
+                    var items = this._items;
+                    var sizeLeft = global.ImageCache.limit;
+                    Object.keys(items).map(function(key) {
+                        return items[key];
+                    }).sort(function(a, b) {
+                        return b.touch - a.touch;
+                    }).forEach(function(item) {
+                        if (sizeLeft > 0 || this._mustBeHeld(item) ||
+                            (item.key && item.key.indexOf('img/system/') !== -1)) {
+                            var bitmap = item.bitmap;
+                            sizeLeft -= bitmap.width * bitmap.height;
+                        } else {
+                            _destroyBitmapNative(item.bitmap);
+                            delete items[item.key];
+                        }
+                    }.bind(this));
+                };
+            }
+
+            function _trimImageCacheLRU(targetMB) {
+                if (typeof ImageManager === 'undefined' || !ImageManager._imageCache || !ImageManager._imageCache._items) return;
+                var cs = __native.canvasStats();
+                if (cs.mb <= targetMB) return;
+                var items = ImageManager._imageCache._items;
+                var candidates = [];
+                for (var k in items) {
+                    if (k.indexOf('img/system/') === -1) {
+                        var it = items[k];
+                        if (it && it.bitmap && (!ImageManager._imageCache._mustBeHeld || !ImageManager._imageCache._mustBeHeld(it))) {
+                            candidates.push({ key: k, item: it, touch: it.touch || 0 });
                         }
                     }
                 }
+                // Evict least-recently-used bitmaps first until below targetMB
+                candidates.sort(function(a, b) { return a.touch - b.touch; });
+                for (var i = 0; i < candidates.length; i++) {
+                    _destroyBitmapNative(candidates[i].item.bitmap);
+                    delete items[candidates[i].key];
+                    if (__native.canvasStats().mb <= targetMB) break;
+                }
             }
+
             if (typeof global.Scene_Base === 'function' && global.Scene_Base.prototype.terminate) {
                 var _origTerminate = global.Scene_Base.prototype.terminate;
                 global.Scene_Base.prototype.terminate = function() {
                     _origTerminate.call(this);
-                    _evictNonSystemBitmaps();
-                    __native.gc();
+                    if (__native.canvasStats().mb > 28) {
+                        _trimImageCacheLRU(18);
+                        __native.gc();
+                    }
                 };
             }
             var _origGoto = SceneManager.goto;
             SceneManager.goto = function(sceneClass) {
-                _evictNonSystemBitmaps();
-                __native.gc();
                 var cs = __native.canvasStats();
+                if (cs.mb > 28) {
+                    _trimImageCacheLRU(18);
+                    __native.gc();
+                    cs = __native.canvasStats();
+                } else if (__native.memUsageMB() > 36) {
+                    __native.gc();
+                }
                 console.log('SceneManager.goto:', sceneClass && sceneClass.name,
                     'JS heap:', __native.memUsageMB().toFixed(1), 'MB',
                     'Canvases:', cs.count, '(' + cs.mb.toFixed(1) + ' MB)');
@@ -433,11 +473,6 @@
                 this._lightmask.update = function() {};
             };
             console.log('TerraxLighting lightmask rendering disabled');
-        }
-
-        // Keep ImageCache tight on Vita (4 MPix = ~16 MB instead of 40 MB)
-        if (typeof ImageCache !== 'undefined') {
-            ImageCache.limit = 4 * 1000 * 1000;
         }
 
         // Breakdown profiler for Scene_Map.update (find where the remaining ~74ms is spent)

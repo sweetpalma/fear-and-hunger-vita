@@ -82,6 +82,14 @@ void install_canvas_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
         return res;
     });
 
+    bind_fn(rt, native, "canvasLoadImageAsync", 1, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 1) return jsi::Value(0);
+        std::string rel = to_str(rt, args[0]);
+        if (rel.empty()) return jsi::Value(0);
+        std::string full = platform::resolve_game_path(rel);
+        return jsi::Value(self->image_loader().enqueue(rel, full));
+    });
+
     bind_fn(rt, native, "canvasSave", 1, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
         if (count >= 1) if (auto* c = self->get_canvas(to_i32(rt, args[0]))) c->save();
         return jsi::Value::undefined();

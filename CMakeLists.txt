@@ -60,6 +60,7 @@ add_executable(fear_and_hunger
     src/main.cpp
     src/platform.cpp
     src/canvas2d.cpp
+    src/image_loader.cpp
     src/renderer.cpp
     src/tilemap_renderer.cpp
     src/audio.cpp

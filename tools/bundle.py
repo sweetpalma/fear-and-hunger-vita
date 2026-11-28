@@ -11,6 +11,7 @@ Reads from `data/game/www` (read-only) and writes a clean, decrypted bundle to
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -18,9 +19,24 @@ import struct
 import sys
 from pathlib import Path
 
+try:
+    from PIL import Image as PILImage
+    import lz4.block as lz4_block
+    HAS_FHTEX = True
+except ImportError:
+    HAS_FHTEX = False
+
 SKIP_DIRS = {"__MACOSX", "js_copies", "save"}
 SKIP_EXTS = {".psd", ".xmp", ".node"}
 SKIP_NAMES = {".DS_Store", "Thumbs.db", "greenworks.js"}
+
+# Hot image folders pre-decoded to LZ4-compressed RGBA (.fhtex) for ~30x faster Vita loading
+# (Excludes 220 MB sv_actors which Fear & Hunger barely uses, keeping game.pak compact.)
+FHTEX_FOLDERS = {
+    "tilesets", "characters", "pictures", "enemies",
+    "battlebacks1", "battlebacks2", "system",
+    "titles1", "titles2", "faces", "parallaxes",
+}
 
 RPGMV_HEADER_LEN = 16
 
@@ -102,14 +118,68 @@ def split_large_databases(dst_root: Path) -> None:
         print(f"  Split CommonEvents.json -> {len(ces)} lazy common event files")
 
 
+def convert_hot_pngs_to_fhtex(dst_root: Path, force: bool = False) -> None:
+    """Pre-decode hot PNG folders into LZ4-compressed RGBA (.fhtex) for ~30x faster Vita loading."""
+    if not HAS_FHTEX:
+        print("  Skipping .fhtex pre-decoding (install 'pillow' and 'lz4' to enable)")
+        return
+
+    img_root = dst_root / "img"
+    if not img_root.is_dir():
+        return
+
+    jobs = []
+    for folder in sorted(FHTEX_FOLDERS):
+        sub = img_root / folder
+        if not sub.is_dir():
+            continue
+        for png_path in sorted(sub.rglob("*.png")):
+            fhtex_path = png_path.with_suffix(".fhtex")
+            if force or not fhtex_path.exists():
+                jobs.append((png_path, fhtex_path))
+
+    if not jobs:
+        print("  All hot .fhtex textures already up to date")
+        return
+
+    def _encode_one(pair):
+        png_path, fhtex_path = pair
+        with PILImage.open(png_path) as im:
+            rgba_im = im.convert("RGBA")
+            w, h = rgba_im.size
+            raw = rgba_im.tobytes()
+        comp = lz4_block.compress(raw, mode="high_compression", compression=9, store_size=False)
+        header = struct.pack("<4sIII", b"FHTX", w, h, len(comp))
+        fhtex_path.write_bytes(header + comp)
+        return png_path.stat().st_size, len(header) + len(comp)
+
+    png_total = 0
+    fhtex_total = 0
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        for p_sz, f_sz in ex.map(_encode_one, jobs):
+            png_total += p_sz
+            fhtex_total += f_sz
+
+    print(
+        f"  Pre-decoded {len(jobs)} hot PNGs -> .fhtex (LZ4): "
+        f"{png_total / (1024*1024):.1f} MB PNG -> {fhtex_total / (1024*1024):.1f} MB .fhtex"
+    )
+
+
 def pack_directory(src_dir: Path, pak_path: Path) -> None:
     """Pack all files under src_dir into a single FHPAK001 archive (zero CPU overhead on Vita)."""
     pak_path.parent.mkdir(parents=True, exist_ok=True)
     entries = []
+    skipped_replaced_pngs = 0
     for root, dirs, files in os.walk(src_dir):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        file_set = set(files)
         for name in sorted(files):
             if name in SKIP_NAMES:
+                continue
+            # If a pre-decoded .fhtex exists alongside a .png, only pack the .fhtex into game.pak
+            if name.lower().endswith(".png") and (name[:-4] + ".fhtex") in file_set:
+                skipped_replaced_pngs += 1
                 continue
             full = Path(root) / name
             rel = full.relative_to(src_dir).as_posix()
@@ -144,6 +214,7 @@ def main() -> int:
     parser.add_argument("--src", default="data/game/www", help="Source RPG Maker MV www directory")
     parser.add_argument("--dst", default="build/gamedata", help="Output directory")
     parser.add_argument("--pack", default="", help="Also pack into a single-file FHPAK archive (e.g. build/game.pak)")
+    parser.add_argument("--no-fhtex", action="store_true", help="Skip pre-decoding hot PNGs to LZ4 .fhtex")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output files")
     args = parser.parse_args()
 
@@ -225,6 +296,8 @@ def main() -> int:
                 stats["total_out_bytes"] += dst_file.stat().st_size
 
     split_large_databases(dst_root)
+    if not args.no_fhtex:
+        convert_hot_pngs_to_fhtex(dst_root, force=args.force)
 
     print(
         f"Done!\n"

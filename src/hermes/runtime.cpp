@@ -40,11 +40,13 @@ bool JsRuntime::init() {
     }
 
     platform::log_info("Static Hermes runtime initialized");
+    image_loader_.start(2);
     install_native_bindings();
     return true;
 }
 
 void JsRuntime::shutdown() {
+    image_loader_.shutdown();
     if (rt_) {
         platform::log_info("Static Hermes shutdown (AOT units executed: %d)", aot_units_loaded_);
         rt_.reset();
@@ -157,9 +159,35 @@ void JsRuntime::trigger_onload() {
     eval_string("if (typeof window.__triggerOnload === 'function') window.__triggerOnload();", "<onload>");
 }
 
+void JsRuntime::flush_loaded_images() {
+    auto results = image_loader_.drain_completed();
+    if (results.empty() || !rt_) return;
+
+    jsi::Runtime& rt = *rt_;
+    jsi::Value cbVal = rt.global().getProperty(rt, "__onImageLoaded");
+    if (!cbVal.isObject() || !cbVal.asObject(rt).isFunction(rt)) return;
+    jsi::Function cb = cbVal.asObject(rt).asFunction(rt);
+
+    for (auto& r : results) {
+        if (r.canvas) {
+            int w = r.canvas->width();
+            int h = r.canvas->height();
+            if (r.decode_ms > 150.0) {
+                platform::log_info("Slow async image load: %s (%dx%d) took %.0f ms",
+                                   r.rel_path.c_str(), w, h, r.decode_ms);
+            }
+            int id = adopt_canvas(std::move(r.canvas));
+            cb.call(rt, jsi::Value(r.req_id), jsi::Value(id), jsi::Value(w), jsi::Value(h));
+        } else {
+            cb.call(rt, jsi::Value(r.req_id), jsi::Value(0), jsi::Value(0), jsi::Value(0));
+        }
+    }
+}
+
 void JsRuntime::tick_frame(double now_ms) {
     if (!rt_) return;
     try {
+        flush_loaded_images();
         jsi::Runtime& rt = *rt_;
         jsi::Value fnVal = rt.global().getProperty(rt, "__tickFrame");
         if (fnVal.isObject() && fnVal.asObject(rt).isFunction(rt)) {
@@ -213,6 +241,12 @@ void JsRuntime::dispatch_pointer(const std::string& type, int x, int y) {
 int JsRuntime::create_canvas(int w, int h) {
     int id = next_canvas_id_++;
     canvases_[id] = std::make_unique<Canvas2D>(w, h);
+    return id;
+}
+
+int JsRuntime::adopt_canvas(std::unique_ptr<Canvas2D> canvas) {
+    int id = next_canvas_id_++;
+    canvases_[id] = std::move(canvas);
     return id;
 }
 

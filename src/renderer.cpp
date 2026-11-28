@@ -47,6 +47,13 @@ bool Renderer::init(int logical_w, int logical_h, bool headless) {
 
     sdl_renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC | SDL_RENDERER_TARGETTEXTURE);
     if (!sdl_renderer_) {
+        sdl_renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    }
+    if (!sdl_renderer_) {
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "");
+        sdl_renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
+    }
+    if (!sdl_renderer_) {
         sdl_renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
     }
     if (!sdl_renderer_) {

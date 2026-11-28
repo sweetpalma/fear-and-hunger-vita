@@ -50,23 +50,43 @@ static bool mount_pak(const std::string& pak_path) {
         return false;
     }
 
+    if (fseeko(f, 0, SEEK_END) != 0) {
+        std::fclose(f);
+        return false;
+    }
+    off_t file_end = ftello(f);
+    if (file_end < 0 || static_cast<uint64_t>(file_end) < toc_offset) {
+        std::fclose(f);
+        return false;
+    }
+    size_t toc_bytes = static_cast<size_t>(static_cast<uint64_t>(file_end) - toc_offset);
     if (fseeko(f, static_cast<off_t>(toc_offset), SEEK_SET) != 0) {
+        std::fclose(f);
+        return false;
+    }
+
+    // Read the entire TOC in a single syscall instead of ~13,000 tiny freads
+    std::vector<uint8_t> toc_buf(toc_bytes);
+    if (toc_bytes > 0 && std::fread(toc_buf.data(), 1, toc_bytes, f) != toc_bytes) {
         std::fclose(f);
         return false;
     }
 
     g_pak_index.clear();
     g_pak_index.reserve(count);
+    size_t pos = 0;
     for (uint32_t i = 0; i < count; ++i) {
+        if (pos + 2 > toc_bytes) { std::fclose(f); return false; }
         uint16_t plen = 0;
-        if (std::fread(&plen, 2, 1, f) != 1) { std::fclose(f); return false; }
-        std::string rel(plen, '\0');
-        if (plen > 0 && std::fread(&rel[0], 1, plen, f) != plen) { std::fclose(f); return false; }
+        std::memcpy(&plen, toc_buf.data() + pos, 2);
+        pos += 2;
+        if (pos + plen + 16 > toc_bytes) { std::fclose(f); return false; }
+        std::string rel(reinterpret_cast<const char*>(toc_buf.data() + pos), plen);
+        pos += plen;
         PakEntry e{};
-        if (std::fread(&e.offset, 8, 1, f) != 1 || std::fread(&e.size, 8, 1, f) != 1) {
-            std::fclose(f);
-            return false;
-        }
+        std::memcpy(&e.offset, toc_buf.data() + pos, 8);
+        std::memcpy(&e.size, toc_buf.data() + pos + 8, 8);
+        pos += 16;
         g_pak_index.emplace(std::move(rel), e);
     }
 
@@ -198,8 +218,13 @@ std::string resolve_game_path(const std::string& rel_path) {
 bool file_exists(const std::string& full_path) {
     if (g_pak_file) {
         std::string key = to_pak_key(full_path);
-        if (!key.empty() && g_pak_index.find(key) != g_pak_index.end()) {
-            return true;
+        if (!key.empty()) {
+            if (g_pak_index.find(key) != g_pak_index.end()) return true;
+            // Also treat pre-decoded .fhtex textures as satisfying .png existence checks
+            if (key.size() > 4 && key.compare(key.size() - 4, 4, ".png") == 0) {
+                std::string fhtex_key = key.substr(0, key.size() - 4) + ".fhtex";
+                if (g_pak_index.find(fhtex_key) != g_pak_index.end()) return true;
+            }
         }
     }
     struct stat st {};

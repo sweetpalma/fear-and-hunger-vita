@@ -174,11 +174,42 @@
             for (var i = 0; i < list.length; i++) list[i]({ target: this });
         }
     };
+    var _pendingImages = {};
+    global.__onImageLoaded = function(reqId, id, w, h) {
+        var img = _pendingImages[reqId];
+        if (!img) {
+            if (id > 0) __native.canvasDestroy(id);
+            return;
+        }
+        delete _pendingImages[reqId];
+        if (id > 0) {
+            img._id = id;
+            img._gcHandle = __native.canvasCreateHandle(id);
+            img.width = w;
+            img.height = h;
+            img.complete = true;
+            img._fire('load');
+        } else {
+            img._fire('error');
+        }
+    };
+
     Object.defineProperty(Image.prototype, 'src', {
         get: function() { return this._src; },
         set: function(url) {
             this._src = url;
             var self = this;
+            if (!url) {
+                setTimeout(function() { self._fire('error'); }, 0);
+                return;
+            }
+            if (typeof __native.canvasLoadImageAsync === 'function') {
+                var reqId = __native.canvasLoadImageAsync(url);
+                if (reqId > 0) {
+                    _pendingImages[reqId] = self;
+                    return;
+                }
+            }
             setTimeout(function() {
                 var info = __native.canvasLoadImage(url);
                 if (info) {
