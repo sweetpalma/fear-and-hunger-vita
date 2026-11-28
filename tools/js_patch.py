@@ -155,6 +155,14 @@ PLUGIN_EVAL_PATCHES = {
             "var homeY = eval(Yanfly.Param.BECFrontPosY);",
             "var homeY = (new Function('index', 'screenWidth', 'screenHeight', 'maxSize', 'partySize', 'statusHeight', 'homeX', 'return (' + Yanfly.Param.BECFrontPosY + ');')).call(this, index, screenWidth, screenHeight, maxSize, partySize, statusHeight, homeX);",
         ),
+        (
+            "var speed = eval(Yanfly.Param.BECActionSpeed);",
+            "var speed = (new Function('user', 'a', 'maxhp', 'mhp', 'hp', 'maxmp', 'mmp', 'mp', 'maxtp', 'mtp', 'tp', 'atk', 'def', 'mat', 'int', 'mdf', 'res', 'agi', 'luk', 'return (' + Yanfly.Param.BECActionSpeed + ');')).call(this, user, a, maxhp, mhp, hp, maxmp, mmp, mp, maxtp, mtp, tp, atk, def, mat, int, mdf, res, agi, luk);",
+        ),
+        (
+            "var selectIndex = eval(Yanfly.Param.BECEnemyAutoSel);",
+            "var selectIndex = (new Function('return (' + Yanfly.Param.BECEnemyAutoSel + ');')).call(this);",
+        ),
     ],
     "js/plugins/YEP_BaseParamControl.js": [
         (
@@ -168,6 +176,10 @@ PLUGIN_EVAL_PATCHES = {
         (
             "  var code = Yanfly.Param.BPCMinimum[paramId];\n  try {\n    var value = eval(code);",
             "  var code = Yanfly.Param.BPCMinimum[paramId];\n  try {\n    var value = (new Function('paramId', 'customMin', 'a', 'user', 'subject', 'b', 'target', 's', 'v', 'return (' + code + ');')).call(this, paramId, customMin, a, user, subject, b, target, s, v);",
+        ),
+        (
+            "    return eval(Yanfly.Param.BPCLukEffectRate);",
+            "    return (new Function('target', 'item', 'skill', 'a', 'user', 'subject', 'b', 's', 'v', 'return (' + Yanfly.Param.BPCLukEffectRate + ');')).call(this, target, item, skill, a, user, subject, b, s, v);",
         ),
     ],
     "js/plugins/YEP_BuffsStatesCore.js": [
