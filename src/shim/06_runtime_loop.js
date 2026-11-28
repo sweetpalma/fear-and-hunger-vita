@@ -176,7 +176,15 @@
                     var t1 = prof ? __native.now() : 0;
                     this._scene = this._nextScene;
                     if (this._scene) {
-                        if (fromName !== 'none') {
+                        var needGc = false;
+                        if (fromName !== 'none' && fromName !== 'Scene_Boot') {
+                            var heavyXfer = (fromName === 'Scene_Battle' || toName === 'Scene_Battle' ||
+                                             (fromName === 'Scene_Map' && toName === 'Scene_Map'));
+                            if (heavyXfer || __native.memUsageMB() > 26 || __native.canvasStats().mb > 32) {
+                                needGc = true;
+                            }
+                        }
+                        if (needGc) {
                             _trimImageCacheLRU(12);
                             __native.gc();
                         }

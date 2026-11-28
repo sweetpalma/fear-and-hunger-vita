@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -22,10 +23,89 @@ namespace {
 struct FontData {
     std::vector<uint8_t> ttf;
     stbtt_fontinfo info{};
+    int ascent = 0;
+    int descent = 0;
+    int line_gap = 0;
     bool loaded = false;
 };
 
+struct CachedGlyph {
+    int adv = 0;
+    int gw = 0;
+    int gh = 0;
+    int xoff = 0;
+    int yoff = 0;
+    std::vector<uint8_t> alpha;
+};
+
 FontData g_font;
+std::unordered_map<uint64_t, CachedGlyph> g_glyph_cache;
+
+inline uint64_t make_glyph_key(uint32_t cp, int size_q, int outline) {
+    return (static_cast<uint64_t>(cp & 0xFFFFFFu) << 16) |
+           (static_cast<uint64_t>(size_q & 0xFFFu) << 4) |
+           static_cast<uint64_t>(outline & 0xFu);
+}
+
+const CachedGlyph& get_cached_glyph(uint32_t cp, float font_size, float scale, int outline) {
+    int size_q = std::max(1, static_cast<int>(std::round(font_size * 2.0f)));
+    int out_clamped = std::max(0, std::min(8, outline));
+    uint64_t key = make_glyph_key(cp, size_q, out_clamped);
+    auto it = g_glyph_cache.find(key);
+    if (it != g_glyph_cache.end()) return it->second;
+
+    if (g_glyph_cache.size() >= 2048) {
+        g_glyph_cache.clear();
+    }
+
+    CachedGlyph g{};
+    int lsb = 0;
+    stbtt_GetCodepointHMetrics(&g_font.info, static_cast<int>(cp), &g.adv, &lsb);
+
+    int gw = 0, gh = 0, xoff = 0, yoff = 0;
+    unsigned char* bmp = stbtt_GetCodepointBitmap(&g_font.info, scale, scale,
+                                                  static_cast<int>(cp), &gw, &gh, &xoff, &yoff);
+    if (bmp && gw > 0 && gh > 0) {
+        if (out_clamped == 0) {
+            g.gw = gw;
+            g.gh = gh;
+            g.xoff = xoff;
+            g.yoff = yoff;
+            g.alpha.assign(bmp, bmp + static_cast<size_t>(gw) * static_cast<size_t>(gh));
+        } else {
+            int pad = out_clamped;
+            int dw = gw + pad * 2;
+            int dh = gh + pad * 2;
+            g.gw = dw;
+            g.gh = dh;
+            g.xoff = xoff - pad;
+            g.yoff = yoff - pad;
+            g.alpha.assign(static_cast<size_t>(dw) * static_cast<size_t>(dh), 0);
+            int r2 = pad * pad + 1;
+            for (int gy = 0; gy < gh; ++gy) {
+                for (int gx = 0; gx < gw; ++gx) {
+                    uint8_t cov = bmp[gy * gw + gx];
+                    if (cov == 0) continue;
+                    int cy = gy + pad;
+                    int cx = gx + pad;
+                    for (int oy = -pad; oy <= pad; ++oy) {
+                        uint8_t* dst_row = &g.alpha[static_cast<size_t>(cy + oy) * dw];
+                        for (int ox = -pad; ox <= pad; ++ox) {
+                            if (ox * ox + oy * oy <= r2) {
+                                uint8_t& d = dst_row[cx + ox];
+                                if (cov > d) d = cov;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (bmp) stbtt_FreeBitmap(bmp, nullptr);
+
+    auto res = g_glyph_cache.emplace(key, std::move(g));
+    return res.first->second;
+}
 
 uint32_t next_utf8(const std::string& s, size_t& i) {
     unsigned char c = static_cast<unsigned char>(s[i]);
@@ -91,6 +171,8 @@ bool Canvas2D::load_default_font(const std::string& ttf_path) {
         platform::log_error("Failed to init stb_truetype font: %s", ttf_path.c_str());
         return false;
     }
+    stbtt_GetFontVMetrics(&g_font.info, &g_font.ascent, &g_font.descent, &g_font.line_gap);
+    g_glyph_cache.clear();
     g_font.loaded = true;
     platform::log_info("Loaded font: %s", ttf_path.c_str());
     return true;
@@ -994,8 +1076,8 @@ void Canvas2D::draw_text_impl(const std::string& text, float x, float y, float m
     else if (state_.text_align == "right" || state_.text_align == "end") start_x -= measured;
 
     float scale = stbtt_ScaleForMappingEmToPixels(&g_font.info, state_.font_size);
-    int ascent = 0, descent = 0, line_gap = 0;
-    stbtt_GetFontVMetrics(&g_font.info, &ascent, &descent, &line_gap);
+    int ascent = g_font.ascent;
+    int descent = g_font.descent;
 
     float baseline_y = y;
     if (state_.text_baseline == "top") baseline_y = y + ascent * scale;
@@ -1006,45 +1088,82 @@ void Canvas2D::draw_text_impl(const std::string& text, float x, float y, float m
     size_t i = 0;
     uint32_t prev = 0;
     int outline = is_stroke ? std::max(1, static_cast<int>(std::round(state_.line_width * 0.45f))) : 0;
+    bool use_cache = (x_scale > 0.999f);
+
+    int dmin_x = width_, dmin_y = height_, dmax_x = 0, dmax_y = 0;
 
     while (i < text.size()) {
         uint32_t cp = next_utf8(text, i);
         if (prev) {
             pen_x += stbtt_GetCodepointKernAdvance(&g_font.info, static_cast<int>(prev), static_cast<int>(cp)) * scale * x_scale;
         }
-        int adv = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&g_font.info, static_cast<int>(cp), &adv, &lsb);
 
-        int gw = 0, gh = 0, xoff = 0, yoff = 0;
-        unsigned char* bmp = stbtt_GetCodepointBitmap(&g_font.info, scale * x_scale, scale,
-                                                      static_cast<int>(cp), &gw, &gh, &xoff, &yoff);
-        if (bmp) {
-            int base_px = static_cast<int>(std::floor(pen_x)) + xoff;
-            int base_py = static_cast<int>(std::floor(baseline_y)) + yoff;
-            for (int gy = 0; gy < gh; ++gy) {
-                for (int gx = 0; gx < gw; ++gx) {
-                    uint8_t cov = bmp[gy * gw + gx];
-                    if (cov == 0) continue;
-                    RGBA px_col{color.r, color.g, color.b, static_cast<uint8_t>((color.a * cov) / 255)};
-                    if (outline == 0) {
-                        blend_pixel(base_px + gx, base_py + gy, px_col);
-                    } else {
-                        for (int oy = -outline; oy <= outline; ++oy) {
-                            for (int ox = -outline; ox <= outline; ++ox) {
-                                if (ox * ox + oy * oy <= outline * outline + 1) {
-                                    blend_pixel(base_px + gx + ox, base_py + gy + oy, px_col);
+        if (use_cache) {
+            const CachedGlyph& g = get_cached_glyph(cp, state_.font_size, scale, outline);
+            if (!g.alpha.empty()) {
+                int base_px = static_cast<int>(std::floor(pen_x)) + g.xoff;
+                int base_py = static_cast<int>(std::floor(baseline_y)) + g.yoff;
+                if (base_px < dmin_x) dmin_x = base_px;
+                if (base_py < dmin_y) dmin_y = base_py;
+                if (base_px + g.gw > dmax_x) dmax_x = base_px + g.gw;
+                if (base_py + g.gh > dmax_y) dmax_y = base_py + g.gh;
+
+                const uint8_t* alpha_ptr = g.alpha.data();
+                for (int gy = 0; gy < g.gh; ++gy) {
+                    int py = base_py + gy;
+                    if (py < 0 || py >= height_) continue;
+                    const uint8_t* row = alpha_ptr + static_cast<size_t>(gy) * g.gw;
+                    for (int gx = 0; gx < g.gw; ++gx) {
+                        uint8_t cov = row[gx];
+                        if (cov == 0) continue;
+                        RGBA px_col{color.r, color.g, color.b, static_cast<uint8_t>((color.a * cov) / 255)};
+                        blend_pixel(base_px + gx, py, px_col);
+                    }
+                }
+            }
+            pen_x += g.adv * scale;
+        } else {
+            int adv = 0, lsb = 0;
+            stbtt_GetCodepointHMetrics(&g_font.info, static_cast<int>(cp), &adv, &lsb);
+
+            int gw = 0, gh = 0, xoff = 0, yoff = 0;
+            unsigned char* bmp = stbtt_GetCodepointBitmap(&g_font.info, scale * x_scale, scale,
+                                                          static_cast<int>(cp), &gw, &gh, &xoff, &yoff);
+            if (bmp) {
+                int base_px = static_cast<int>(std::floor(pen_x)) + xoff;
+                int base_py = static_cast<int>(std::floor(baseline_y)) + yoff;
+                if (base_px - outline < dmin_x) dmin_x = base_px - outline;
+                if (base_py - outline < dmin_y) dmin_y = base_py - outline;
+                if (base_px + gw + outline > dmax_x) dmax_x = base_px + gw + outline;
+                if (base_py + gh + outline > dmax_y) dmax_y = base_py + gh + outline;
+
+                for (int gy = 0; gy < gh; ++gy) {
+                    for (int gx = 0; gx < gw; ++gx) {
+                        uint8_t cov = bmp[gy * gw + gx];
+                        if (cov == 0) continue;
+                        RGBA px_col{color.r, color.g, color.b, static_cast<uint8_t>((color.a * cov) / 255)};
+                        if (outline == 0) {
+                            blend_pixel(base_px + gx, base_py + gy, px_col);
+                        } else {
+                            for (int oy = -outline; oy <= outline; ++oy) {
+                                for (int ox = -outline; ox <= outline; ++ox) {
+                                    if (ox * ox + oy * oy <= outline * outline + 1) {
+                                        blend_pixel(base_px + gx + ox, base_py + gy + oy, px_col);
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                stbtt_FreeBitmap(bmp, nullptr);
             }
-            stbtt_FreeBitmap(bmp, nullptr);
+            pen_x += adv * scale * x_scale;
         }
-        pen_x += adv * scale * x_scale;
         prev = cp;
     }
-    mark_all_dirty();
+    if (dmin_x < dmax_x && dmin_y < dmax_y) {
+        mark_dirty(dmin_x, dmin_y, dmax_x, dmax_y);
+    }
 }
 
 void Canvas2D::fill_text(const std::string& text, float x, float y, float max_width) {
