@@ -127,11 +127,11 @@ PLUGIN_EVAL_PATCHES = {
         ),
         (
             "var enabled = eval(Yanfly.MMM.Enabled[i]);",
-            "var enabled = (new Function('i', 'return (' + Yanfly.MMM.Enabled[i] + ');')).call(this, i);",
+            "var enabled = Yanfly.MMM.Enabled[i] ? (new Function('i', 'return (' + Yanfly.MMM.Enabled[i] + ');')).call(this, i) : '';",
         ),
         (
             "var ext = eval(Yanfly.MMM.Ext[i]);",
-            "var ext = (new Function('i', 'return (' + Yanfly.MMM.Ext[i] + ');')).call(this, i);",
+            "var ext = Yanfly.MMM.Ext[i] ? (new Function('i', 'return (' + Yanfly.MMM.Ext[i] + ');')).call(this, i) : '';",
         ),
         (
             "eval(\"this._commandWindow.setHandler('\" + symbol + \"', \" + bind + \")\");",
@@ -140,6 +140,30 @@ PLUGIN_EVAL_PATCHES = {
         (
             "eval(actorBind);",
             "(new Function('symbol', actorBind)).call(this, symbol);",
+        ),
+        (
+            "return eval(Yanfly.Param.MMMCmdWidth);",
+            "return (new Function('return (' + Yanfly.Param.MMMCmdWidth + ');')).call(this);",
+        ),
+        (
+            "return eval(Yanfly.Param.MMMCmdCols);",
+            "return (new Function('return (' + Yanfly.Param.MMMCmdCols + ');')).call(this);",
+        ),
+        (
+            "return eval(Yanfly.Param.MMMCmdRows);",
+            "return (new Function('return (' + Yanfly.Param.MMMCmdRows + ');')).call(this);",
+        ),
+        (
+            "if (eval(Yanfly.Param.MMMBlurryBG)) {",
+            "if ((new Function('return (' + Yanfly.Param.MMMBlurryBG + ');')).call(this)) {",
+        ),
+        (
+            "if (eval(Yanfly.Param.MMMHideGoldWin)) this._goldWindow.hide();",
+            "if ((new Function('return (' + Yanfly.Param.MMMHideGoldWin + ');')).call(this)) this._goldWindow.hide();",
+        ),
+        (
+            "if (eval(Yanfly.Param.MMMHideActorWin)) this._statusWindow.hide();",
+            "if ((new Function('return (' + Yanfly.Param.MMMHideActorWin + ');')).call(this)) this._statusWindow.hide();",
         ),
     ],
     "js/plugins/YEP_DamageCore.js": [

@@ -10,9 +10,15 @@
 struct SDL_Window;
 struct SDL_Renderer;
 struct SDL_Texture;
+struct SDL_FRect;
 
 class Renderer {
 public:
+    struct Quad {
+        float sx, sy, sw, sh;
+        float dx, dy, dw, dh;
+    };
+
     Renderer() = default;
     ~Renderer();
 
@@ -26,7 +32,10 @@ public:
                      float alpha, float rotation_rad,
                      float pivot_x, float pivot_y,
                      uint32_t tint_rgb, int blend_mode);
+    void draw_canvas_batch(int canvas_id, const Canvas2D& canvas,
+                           const Quad* quads, size_t count, float alpha);
     void draw_solid_rect(float x, float y, float w, float h, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+    void draw_solid_rects_batch(const SDL_FRect* rects, size_t count, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
     void end_frame();
 
     void release_texture(int canvas_id);

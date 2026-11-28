@@ -2,6 +2,7 @@
 #include "hermes/runtime.h"
 #include "renderer.h"
 
+#include <SDL.h>
 #include <cmath>
 
 namespace {
@@ -100,27 +101,18 @@ bool TilemapRenderer::is_table_tile(int32_t tile_id) const {
     return (flags_[tile_id] & 0x80) != 0;
 }
 
-void TilemapRenderer::draw_normal_tile(JsRuntime& js, Renderer& renderer,
-                                       int32_t tile_id, float dx, float dy,
-                                       float alpha, const int bitmap_ids[9]) const {
+void TilemapRenderer::queue_normal_tile(int32_t tile_id, float dx, float dy,
+                                        std::vector<Renderer::Quad> buckets[9]) const {
     int set_num = is_tile_a5(tile_id) ? 4 : (5 + (tile_id / 256));
     if (set_num < 0 || set_num >= 9) return;
-    int cid = bitmap_ids[set_num];
-    if (cid <= 0) return;
-    Canvas2D* src = js.get_canvas(cid);
-    if (!src) return;
-
     float sx = static_cast<float>(((tile_id / 128) % 2 * 8 + tile_id % 8) * kTileW);
     float sy = static_cast<float>((((tile_id % 256) / 8) % 16) * kTileH);
-    renderer.draw_canvas(cid, *src, sx, sy, kTileW, kTileH,
-                         dx, dy, kTileW, kTileH,
-                         alpha, 0.0f, 0.0f, 0.0f, 0xFFFFFF, 0);
+    buckets[set_num].push_back(Renderer::Quad{sx, sy, kTileW, kTileH, dx, dy, kTileW, kTileH});
 }
 
-void TilemapRenderer::draw_autotile(JsRuntime& js, Renderer& renderer,
-                                    int32_t tile_id, float dx, float dy,
-                                    int anim_frame, float alpha,
-                                    const int bitmap_ids[9]) const {
+void TilemapRenderer::queue_autotile(int32_t tile_id, float dx, float dy,
+                                     int anim_frame,
+                                     std::vector<Renderer::Quad> buckets[9]) const {
     int kind = get_autotile_kind(tile_id);
     int shape = get_autotile_shape(tile_id);
     int tx = kind % 8;
@@ -181,10 +173,7 @@ void TilemapRenderer::draw_autotile(JsRuntime& js, Renderer& renderer,
     }
 
     if (!table) return;
-    int cid = bitmap_ids[set_num];
-    if (cid <= 0) return;
-    Canvas2D* src = js.get_canvas(cid);
-    if (!src) return;
+    auto& out = buckets[set_num];
 
     constexpr float w1 = kTileW / 2.0f;
     constexpr float h1 = kTileH / 2.0f;
@@ -201,31 +190,20 @@ void TilemapRenderer::draw_autotile(JsRuntime& js, Renderer& renderer,
             int qsx2 = (qsy == 1 && qsx < 4) ? kTableFlip[qsx] : qsx;
             float sx2 = (bx * 2 + qsx2) * w1;
             float sy2 = (by * 2 + 3) * h1;
-            renderer.draw_canvas(cid, *src, sx2, sy2, w1, h1,
-                                 dx1, dy1, w1, h1,
-                                 alpha, 0.0f, 0.0f, 0.0f, 0xFFFFFF, 0);
-            renderer.draw_canvas(cid, *src, sx1, sy1, w1, h1 * 0.5f,
-                                 dx1, dy1 + h1 * 0.5f, w1, h1 * 0.5f,
-                                 alpha, 0.0f, 0.0f, 0.0f, 0xFFFFFF, 0);
+            out.push_back(Renderer::Quad{sx2, sy2, w1, h1, dx1, dy1, w1, h1});
+            out.push_back(Renderer::Quad{sx1, sy1, w1, h1 * 0.5f, dx1, dy1 + h1 * 0.5f, w1, h1 * 0.5f});
         } else {
-            renderer.draw_canvas(cid, *src, sx1, sy1, w1, h1,
-                                 dx1, dy1, w1, h1,
-                                 alpha, 0.0f, 0.0f, 0.0f, 0xFFFFFF, 0);
+            out.push_back(Renderer::Quad{sx1, sy1, w1, h1, dx1, dy1, w1, h1});
         }
     }
 }
 
-void TilemapRenderer::draw_table_edge(JsRuntime& js, Renderer& renderer,
-                                      int32_t tile_id, float dx, float dy,
-                                      float alpha, const int bitmap_ids[9]) const {
+void TilemapRenderer::queue_table_edge(int32_t tile_id, float dx, float dy,
+                                       std::vector<Renderer::Quad>& bucket) const {
     if (!is_tile_a2(tile_id)) return;
     int kind = get_autotile_kind(tile_id);
     int shape = get_autotile_shape(tile_id);
     if (shape < 0 || shape >= 48) return;
-    int cid = bitmap_ids[1];
-    if (cid <= 0) return;
-    Canvas2D* src = js.get_canvas(cid);
-    if (!src) return;
 
     int bx = (kind % 8) * 2;
     int by = (kind / 8 - 2) * 3;
@@ -239,35 +217,32 @@ void TilemapRenderer::draw_table_edge(JsRuntime& js, Renderer& renderer,
         float sx1 = (bx * 2 + qsx) * w1;
         float sy1 = (by * 2 + qsy) * h1 + h1 * 0.5f;
         float dx1 = dx + (i % 2) * w1;
-        renderer.draw_canvas(cid, *src, sx1, sy1, w1, h1 * 0.5f,
-                             dx1, dy, w1, h1 * 0.5f,
-                             alpha, 0.0f, 0.0f, 0.0f, 0xFFFFFF, 0);
+        bucket.push_back(Renderer::Quad{sx1, sy1, w1, h1 * 0.5f, dx1, dy, w1, h1 * 0.5f});
     }
 }
 
-void TilemapRenderer::draw_shadow(Renderer& renderer, int32_t shadow_bits,
-                                  float dx, float dy, float alpha) const {
-    if ((shadow_bits & 0x0f) == 0) return;
-    constexpr float w1 = kTileW / 2.0f;
-    constexpr float h1 = kTileH / 2.0f;
-    uint8_t a8 = static_cast<uint8_t>(128.0f * alpha);
-    for (int i = 0; i < 4; ++i) {
-        if (shadow_bits & (1 << i)) {
-            renderer.draw_solid_rect(dx + (i % 2) * w1, dy + (i / 2) * h1,
-                                     w1, h1, 0, 0, 0, a8);
-        }
-    }
-}
-
-void TilemapRenderer::draw_tile(JsRuntime& js, Renderer& renderer,
-                                int32_t tile_id, float dx, float dy,
-                                int anim_frame, float alpha,
-                                const int bitmap_ids[9]) const {
+void TilemapRenderer::queue_tile(int32_t tile_id, float dx, float dy, int anim_frame,
+                                 std::vector<Renderer::Quad> buckets[9]) const {
     if (!is_visible_tile(tile_id)) return;
     if (is_autotile(tile_id)) {
-        draw_autotile(js, renderer, tile_id, dx, dy, anim_frame, alpha, bitmap_ids);
+        queue_autotile(tile_id, dx, dy, anim_frame, buckets);
     } else {
-        draw_normal_tile(js, renderer, tile_id, dx, dy, alpha, bitmap_ids);
+        queue_normal_tile(tile_id, dx, dy, buckets);
+    }
+}
+
+void TilemapRenderer::flush_buckets(JsRuntime& js, Renderer& renderer, float alpha,
+                                    const int bitmap_ids[9],
+                                    std::vector<Renderer::Quad> buckets[9]) const {
+    for (int s = 0; s < 9; ++s) {
+        if (buckets[s].empty()) continue;
+        int cid = bitmap_ids[s];
+        if (cid > 0) {
+            if (Canvas2D* src = js.get_canvas(cid)) {
+                renderer.draw_canvas_batch(cid, *src, buckets[s].data(), buckets[s].size(), alpha);
+            }
+        }
+        buckets[s].clear();
     }
 }
 
@@ -288,38 +263,82 @@ void TilemapRenderer::render_layer(JsRuntime& js, Renderer& renderer,
     int cols = (renderer.logical_width() / kTileW) + 2;
     int rows = (renderer.logical_height() / kTileH) + 2;
 
-    for (int y = 0; y < rows; ++y) {
-        int my = start_y + y;
-        float dy = offset_y + static_cast<float>(my * kTileH - oy);
-        for (int x = 0; x < cols; ++x) {
-            int mx = start_x + x;
-            float dx = offset_x + static_cast<float>(mx * kTileW - ox);
+    for (int s = 0; s < 9; ++s) buckets_[s].clear();
 
-            int32_t t0 = read_map_data(mx, my, 0, horiz_wrap, vert_wrap);
-            int32_t t1 = read_map_data(mx, my, 1, horiz_wrap, vert_wrap);
-            int32_t t2 = read_map_data(mx, my, 2, horiz_wrap, vert_wrap);
-            int32_t t3 = read_map_data(mx, my, 3, horiz_wrap, vert_wrap);
-
-            if (layer == 0) {
-                if (!is_higher_tile(t0)) draw_tile(js, renderer, t0, dx, dy, anim_frame, alpha, bitmap_ids);
-                if (!is_higher_tile(t1)) draw_tile(js, renderer, t1, dx, dy, anim_frame, alpha, bitmap_ids);
-
-                int32_t shadow = read_map_data(mx, my, 4, horiz_wrap, vert_wrap);
-                if (shadow & 0x0f) draw_shadow(renderer, shadow, dx, dy, alpha);
-
-                int32_t upper_t1 = read_map_data(mx, my - 1, 1, horiz_wrap, vert_wrap);
-                if (is_table_tile(upper_t1) && !is_table_tile(t1) && !is_shadowing_tile(t0)) {
-                    draw_table_edge(js, renderer, upper_t1, dx, dy, alpha, bitmap_ids);
-                }
-
-                if (!is_higher_tile(t2)) draw_tile(js, renderer, t2, dx, dy, anim_frame, alpha, bitmap_ids);
-                if (!is_higher_tile(t3)) draw_tile(js, renderer, t3, dx, dy, anim_frame, alpha, bitmap_ids);
-            } else {
-                if (is_higher_tile(t0)) draw_tile(js, renderer, t0, dx, dy, anim_frame, alpha, bitmap_ids);
-                if (is_higher_tile(t1)) draw_tile(js, renderer, t1, dx, dy, anim_frame, alpha, bitmap_ids);
-                if (is_higher_tile(t2)) draw_tile(js, renderer, t2, dx, dy, anim_frame, alpha, bitmap_ids);
-                if (is_higher_tile(t3)) draw_tile(js, renderer, t3, dx, dy, anim_frame, alpha, bitmap_ids);
+    auto render_z_plane = [&](int z, bool want_higher) {
+        for (int y = 0; y < rows; ++y) {
+            int my = start_y + y;
+            float dy = offset_y + static_cast<float>(my * kTileH - oy);
+            for (int x = 0; x < cols; ++x) {
+                int mx = start_x + x;
+                int32_t tid = read_map_data(mx, my, z, horiz_wrap, vert_wrap);
+                if (!is_visible_tile(tid)) continue;
+                if (is_higher_tile(tid) != want_higher) continue;
+                float dx = offset_x + static_cast<float>(mx * kTileW - ox);
+                queue_tile(tid, dx, dy, anim_frame, buckets_);
             }
         }
+        flush_buckets(js, renderer, alpha, bitmap_ids, buckets_);
+    };
+
+    if (layer == 0) {
+        // 1. z=0 and z=1 lower tiles (each plane batched by tileset texture)
+        render_z_plane(0, false);
+        render_z_plane(1, false);
+
+        // 2. All shadows in one batched SDL_RenderFillRectsF call
+        static std::vector<SDL_FRect> shadow_rects;
+        shadow_rects.clear();
+        constexpr float w1 = kTileW / 2.0f;
+        constexpr float h1 = kTileH / 2.0f;
+        for (int y = 0; y < rows; ++y) {
+            int my = start_y + y;
+            float dy = offset_y + static_cast<float>(my * kTileH - oy);
+            for (int x = 0; x < cols; ++x) {
+                int mx = start_x + x;
+                int32_t shadow = read_map_data(mx, my, 4, horiz_wrap, vert_wrap);
+                if ((shadow & 0x0f) == 0) continue;
+                float dx = offset_x + static_cast<float>(mx * kTileW - ox);
+                for (int i = 0; i < 4; ++i) {
+                    if (shadow & (1 << i)) {
+                        shadow_rects.push_back(SDL_FRect{dx + (i % 2) * w1, dy + (i / 2) * h1, w1, h1});
+                    }
+                }
+            }
+        }
+        if (!shadow_rects.empty()) {
+            uint8_t a8 = static_cast<uint8_t>(128.0f * alpha);
+            renderer.draw_solid_rects_batch(shadow_rects.data(), shadow_rects.size(), 0, 0, 0, a8);
+        }
+
+        // 3. All table edges in one batched draw call (tileset 1 / A2)
+        if (bitmap_ids[1] > 0) {
+            for (int y = 0; y < rows; ++y) {
+                int my = start_y + y;
+                float dy = offset_y + static_cast<float>(my * kTileH - oy);
+                for (int x = 0; x < cols; ++x) {
+                    int mx = start_x + x;
+                    int32_t upper_t1 = read_map_data(mx, my - 1, 1, horiz_wrap, vert_wrap);
+                    if (!is_table_tile(upper_t1)) continue;
+                    int32_t t1 = read_map_data(mx, my, 1, horiz_wrap, vert_wrap);
+                    int32_t t0 = read_map_data(mx, my, 0, horiz_wrap, vert_wrap);
+                    if (!is_table_tile(t1) && !is_shadowing_tile(t0)) {
+                        float dx = offset_x + static_cast<float>(mx * kTileW - ox);
+                        queue_table_edge(upper_t1, dx, dy, buckets_[1]);
+                    }
+                }
+            }
+            flush_buckets(js, renderer, alpha, bitmap_ids, buckets_);
+        }
+
+        // 4. z=2 and z=3 lower tiles
+        render_z_plane(2, false);
+        render_z_plane(3, false);
+    } else {
+        // Upper layer: z=0..3 higher tiles
+        render_z_plane(0, true);
+        render_z_plane(1, true);
+        render_z_plane(2, true);
+        render_z_plane(3, true);
     }
 }

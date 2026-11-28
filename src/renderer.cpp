@@ -39,8 +39,8 @@ bool Renderer::init(int logical_w, int logical_h, bool headless) {
     platform::log_info("[BootProf] SDL2 render drivers (%d): [%s]", num_drivers, drv_list.c_str());
 
 #ifdef PLATFORM_VITA
-    // Prefer Vita's native GXM 2D renderer over vitaGL/OpenGLES for faster startup & 2D texture uploads
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "VITA gxm");
+    // Use opengles (vitaGL) for smooth, pipelined frame pacing (VITA gxm stalls on uploads/vsync)
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles");
     int win_w = 960;
     int win_h = 544;
     uint32_t win_flags = SDL_WINDOW_SHOWN;
@@ -72,11 +72,17 @@ bool Renderer::init(int logical_w, int logical_h, bool headless) {
         return false;
     }
 
-    // Create an exact 1:1 816x624 GPU render target so tiles/sprites draw at integer texel
-    // centers (eliminates all tileset atlas bleeding lines when scaling to Vita's 960x544).
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
-    target_tex_ = SDL_CreateTexture(sdl_renderer_, SDL_PIXELFORMAT_ABGR8888,
-                                    SDL_TEXTUREACCESS_TARGET, logical_w_, logical_h_);
+    SDL_RendererInfo rinfo{};
+    SDL_GetRendererInfo(sdl_renderer_, &rinfo);
+    bool is_vita_gxm = (rinfo.name && std::strstr(rinfo.name, "gxm") != nullptr);
+
+    // Create an exact 1:1 816x624 GPU render target on OpenGL/Metal so tiles/sprites draw at integer
+    // texel centers. Skip on VITA gxm where single-buffered target textures force sceGxmFinish() stalls.
+    if (!is_vita_gxm) {
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+        target_tex_ = SDL_CreateTexture(sdl_renderer_, SDL_PIXELFORMAT_ABGR8888,
+                                        SDL_TEXTUREACCESS_TARGET, logical_w_, logical_h_);
+    }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0"); // nearest for all sprite/tileset textures
 
     if (target_tex_) {
@@ -92,8 +98,6 @@ bool Renderer::init(int logical_w, int logical_h, bool headless) {
     }
 
     SDL_SetRenderDrawBlendMode(sdl_renderer_, SDL_BLENDMODE_BLEND);
-    SDL_RendererInfo rinfo{};
-    SDL_GetRendererInfo(sdl_renderer_, &rinfo);
     platform::log_info("Renderer initialized (SDL2 driver=%s %dx%d -> logical %dx%d, targetTex=%s, maxTex=%dx%d)",
                        rinfo.name ? rinfo.name : "unknown",
                        win_w, win_h, logical_w_, logical_h_,
@@ -194,12 +198,11 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
         if (tex_cache_.size() <= 5) {
             platform::log_info("sync_texture: CreateTexture id=%d (%dx%d bpp=%u)", canvas_id, pw, ph, static_cast<unsigned>(bpp));
         }
-        SDL_Texture* tex = SDL_CreateTexture(sdl_renderer_, sdl_fmt,
-                                             SDL_TEXTUREACCESS_STREAMING, pw, ph);
+        int access = canvas.is_file_backed() ? SDL_TEXTUREACCESS_STATIC : SDL_TEXTUREACCESS_STREAMING;
+        SDL_Texture* tex = SDL_CreateTexture(sdl_renderer_, sdl_fmt, access, pw, ph);
         // If VRAM is fragmented/full, evict older cached textures and retry
         while (!tex && evict_oldest_texture(canvas_id)) {
-            tex = SDL_CreateTexture(sdl_renderer_, sdl_fmt,
-                                    SDL_TEXTUREACCESS_STREAMING, pw, ph);
+            tex = SDL_CreateTexture(sdl_renderer_, sdl_fmt, access, pw, ph);
         }
         auto& cur = tex_cache_[canvas_id];
         if (!tex) {
@@ -377,6 +380,74 @@ void Renderer::draw_canvas(int canvas_id, const Canvas2D& canvas,
     }
 }
 
+void Renderer::draw_canvas_batch(int canvas_id, const Canvas2D& canvas,
+                                 const Quad* quads, size_t count, float alpha) {
+    if (!quads || count == 0 || alpha <= 0.001f) return;
+    if (headless_) {
+        for (size_t i = 0; i < count; ++i) {
+            const auto& q = quads[i];
+            draw_canvas(canvas_id, canvas, q.sx, q.sy, q.sw, q.sh,
+                        q.dx, q.dy, q.dw, q.dh, alpha, 0.0f, 0.0f, 0.0f, 0xFFFFFF, 0);
+        }
+        return;
+    }
+    if (canvas.is_empty_transparent()) return;
+    SDL_Texture* tex = sync_texture(canvas_id, canvas);
+    if (!tex) return;
+
+    int pw = canvas.phys_width();
+    int ph = canvas.phys_height();
+    if (pw <= 0 || ph <= 0) return;
+
+    uint8_t a8 = static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, alpha)) * 255.0f + 0.5f);
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureAlphaMod(tex, 255);
+    SDL_SetTextureColorMod(tex, 255, 255, 255);
+
+    float uv_scale = canvas.is_half_res() ? 0.5f : 1.0f;
+    float inv_w = uv_scale / static_cast<float>(pw);
+    float inv_h = uv_scale / static_cast<float>(ph);
+
+    static std::vector<SDL_Vertex> verts;
+    static std::vector<int> indices;
+    verts.resize(count * 4);
+    indices.resize(count * 6);
+
+    SDL_Color col{255, 255, 255, a8};
+    float eps_u = 0.01f / static_cast<float>(pw);
+    float eps_v = 0.01f / static_cast<float>(ph);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& q = quads[i];
+        float u0 = q.sx * inv_w + eps_u;
+        float v0 = q.sy * inv_h + eps_v;
+        float u1 = (q.sx + q.sw) * inv_w - eps_u;
+        float v1 = (q.sy + q.sh) * inv_h - eps_v;
+        float x0 = q.dx;
+        float y0 = q.dy;
+        float x1 = q.dx + q.dw;
+        float y1 = q.dy + q.dh;
+
+        size_t vb = i * 4;
+        verts[vb + 0] = {{x0, y0}, col, {u0, v0}};
+        verts[vb + 1] = {{x1, y0}, col, {u1, v0}};
+        verts[vb + 2] = {{x1, y1}, col, {u1, v1}};
+        verts[vb + 3] = {{x0, y1}, col, {u0, v1}};
+
+        size_t ib = i * 6;
+        int base = static_cast<int>(vb);
+        indices[ib + 0] = base + 0;
+        indices[ib + 1] = base + 1;
+        indices[ib + 2] = base + 2;
+        indices[ib + 3] = base + 0;
+        indices[ib + 4] = base + 2;
+        indices[ib + 5] = base + 3;
+    }
+
+    SDL_RenderGeometry(sdl_renderer_, tex,
+                       verts.data(), static_cast<int>(verts.size()),
+                       indices.data(), static_cast<int>(indices.size()));
+}
+
 void Renderer::draw_solid_rect(float x, float y, float w, float h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (a == 0 || w <= 0 || h <= 0) return;
     if (headless_) {
@@ -402,6 +473,21 @@ void Renderer::draw_solid_rect(float x, float y, float w, float h, uint8_t r, ui
         SDL_SetRenderDrawColor(sdl_renderer_, r, g, b, a);
         SDL_FRect rc{x, y, w, h};
         SDL_RenderFillRectF(sdl_renderer_, &rc);
+    }
+}
+
+void Renderer::draw_solid_rects_batch(const SDL_FRect* rects, size_t count, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (!rects || count == 0 || a == 0) return;
+    if (headless_) {
+        for (size_t i = 0; i < count; ++i) {
+            draw_solid_rect(rects[i].x, rects[i].y, rects[i].w, rects[i].h, r, g, b, a);
+        }
+        return;
+    }
+    if (sdl_renderer_) {
+        SDL_SetRenderDrawBlendMode(sdl_renderer_, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(sdl_renderer_, r, g, b, a);
+        SDL_RenderFillRectsF(sdl_renderer_, rects, static_cast<int>(count));
     }
 }
 

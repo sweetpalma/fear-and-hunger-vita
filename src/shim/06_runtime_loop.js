@@ -886,7 +886,7 @@
                     this.__context = this.__canvas.getContext('2d');
                     this.__canvas.width = Math.max(width || 0, 1);
                     this.__canvas.height = Math.max(height || 0, 1);
-                    if (this._image) {
+                    if (this._image && this._image._id) {
                         var w = Math.max(this._image.width || 0, 1);
                         var h = Math.max(this._image.height || 0, 1);
                         this.__canvas.width = w;
@@ -898,11 +898,11 @@
                         } else {
                             this._createBaseTexture(this.__canvas);
                         }
-                        if (this._image._id) {
-                            this.__context.drawImage(this._image, 0, 0);
-                            __native.canvasDestroy(this._image._id);
-                            this._image._id = 0;
-                        }
+                        this.__context.drawImage(this._image, 0, 0);
+                        __native.canvasDestroy(this._image._id);
+                        this._image._id = 0;
+                        if (this._loadListener) this._image.removeEventListener('load', this._loadListener);
+                        if (this._errorListener) this._image.removeEventListener('error', this._errorListener);
                         this._image = null;
                     }
                     this._setDirty();

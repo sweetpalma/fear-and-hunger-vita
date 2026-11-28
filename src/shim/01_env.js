@@ -4,6 +4,21 @@
     global.innerHeight = 624;
     global.devicePixelRatio = 1;
 
+    // --- Fast-path global.eval for literal plugin params ('true', 'false', numbers) ---
+    // Avoids invoking Hermes's JS parser/compiler (~3.8ms/call on Vita) for 139+ Yanfly/Olivia param evals.
+    var _origEval = global.eval;
+    global.eval = function(code) {
+        if (typeof code !== 'string') return code;
+        var t = code.trim();
+        if (t === 'true') return true;
+        if (t === 'false') return false;
+        if (t === '' || t === 'undefined') return undefined;
+        if (t === 'null') return null;
+        var n = +t;
+        if (n === n) return n;
+        return _origEval(code);
+    };
+
     // --- Compiled Function Cache (avoids re-parsing/compiling event scripts & formulas every frame) ---
     var _fhFnCache = Object.create(null);
     var _fhFnCount = 0;
