@@ -2,5 +2,4 @@
 .DS_Store
 build
 data
-third_party/hermes
 __pycache__

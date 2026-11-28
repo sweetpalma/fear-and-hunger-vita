@@ -15,7 +15,7 @@ This document records the PS Vita port of Meta's **Static Hermes** (`facebook/he
 
 ## 2. PS Vita (`__vita__` / `newlib`) Patch Set
 
-All Vita portability patches are version-controlled in [src/hermes/vita_compat/](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/hermes/vita_compat/) (`hermes-vita.patch` + `OSCompatVita.cpp`) and applied automatically by [docker/hermes-vita.Dockerfile](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/docker/hermes-vita.Dockerfile) (`third_party/hermes/` is untracked and gitignored):
+All Vita portability patches are version-controlled in [src/hermes/vita_compat/](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/hermes/vita_compat/) (`hermes-vita.patch` + `OSCompatVita.cpp`) and applied automatically by [docker/hermes-vita.Dockerfile](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/docker/hermes-vita.Dockerfile):
 
 | Component | Change | Reason |
 | --- | --- | --- |
@@ -32,8 +32,10 @@ All Vita portability patches are version-controlled in [src/hermes/vita_compat/]
 
 ### Critical Vita Linker & Runtime Notes
 1. **Weak `pthread` symbols:** VitaSDK links `pthread` lazily, leaving `pthread_once` unresolved for `std::call_once` (`hermes::vm::buildMetadataTable`). [CMakeLists.txt](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/CMakeLists.txt) links `-Wl,--whole-archive pthread -Wl,--no-whole-archive`.
-2. **Release ABI match:** Because `libhermesvm_a.a` is built with `-DNDEBUG`, both `aot_js` and `fear_and_hunger` define `NDEBUG` so generated C units reference `_sh_model_s22_p4`.
-3. **No re-entrant `evaluateSHUnit()`:** Calling `evaluateSHUnit()` inside a JSI `HostFunction` (`__native.evalScript`) corrupts the active interpreter frame. [JsRuntime::eval_script_from_js()](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/hermes/runtime.cpp) queues nested script loads when `eval_depth_ > 0` and flushes them at top-level.
+2. **Isolated 48 MB `HermesHeap` Pool (`--wrap=memalign` / `--wrap=free`):** Hermes's HadesGC allocates 4 MB-aligned segments via `memalign(4 MB, 4 MB)`. On PS Vita, allocating those out of `newlib`'s `dlmalloc` heap causes fragmentation failures when `Canvas2D` allocations interleave. [CMakeLists.txt](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/CMakeLists.txt) passes `-Wl,--wrap=memalign -Wl,--wrap=free`, and [src/main.cpp](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/main.cpp) reserves a dedicated **48 MB** `sceKernelAllocMemBlock` pool at startup (before `vitaGL`/SDL2) so 4 MB HadesGC segments never collide with `newlib` heap fragmentation.
+3. **Release ABI match:** Because `libhermesvm_a.a` is built with `-DNDEBUG`, both `aot_js` and `fear_and_hunger` define `NDEBUG` so generated C units reference `_sh_model_s22_p4`.
+4. **No re-entrant `evaluateSHUnit()`:** Calling `evaluateSHUnit()` inside a JSI `HostFunction` (`__native.evalScript`) corrupts the active interpreter frame. [JsRuntime::eval_script_from_js()](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/hermes/runtime.cpp) queues nested script loads when `eval_depth_ > 0` and flushes them at top-level.
+5. **Shutdown GC finalizer safety:** [JsRuntime::shutdown()](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/hermes/runtime.cpp) sets `shutting_down_ = true` before destroying `rt_` so `~CanvasHandleState` finalizers don't touch the renderer during teardown.
 
 ---
 
@@ -59,10 +61,10 @@ Static Hermes treats all `eval()` calls as **indirect** (global-scope) by design
 The Docker image [docker/hermes-vita.Dockerfile](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/docker/hermes-vita.Dockerfile) builds both host `shermes` and Vita `libhermesvm_a.a`/`libjsi.a` into `/opt/hermes-vita` once, then reuses them for fast incremental VPK builds:
 
 ```bash
-# 1. Decrypt assets, pre-decode hot PNGs to LZ4 .fhtex, and pack build/game.pak (810 MB)
+# 1. Decrypt assets, split heavy JSONs, pre-decode PNGs to 16-bit/half-res FHT2 .fhtex, and pack build/game.pak (469 MB)
 docker compose run --rm bundle
 
-# 2. AOT-compile 55 JS units + cross-compile C++ runtime -> build/vita_sh/FearAndHunger.vpk (6.7 MB)
+# 2. AOT-compile 55 JS units + cross-compile C++ runtime -> build/vita_sh/FearAndHunger.vpk (6.6 MB)
 docker compose run --rm vita
 ```
 

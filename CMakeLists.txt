@@ -28,10 +28,10 @@ else()
         set(HERMES_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/hermes_macos" CACHE PATH "Path to Hermes build directory")
     endif()
     set(HERMES_INCLUDE_DIRS
-        "${CMAKE_SOURCE_DIR}/third_party/hermes/include"
-        "${CMAKE_SOURCE_DIR}/third_party/hermes/API"
-        "${CMAKE_SOURCE_DIR}/third_party/hermes/API/jsi"
-        "${CMAKE_SOURCE_DIR}/third_party/hermes/public"
+        "${CMAKE_SOURCE_DIR}/build/hermes_src/include"
+        "${CMAKE_SOURCE_DIR}/build/hermes_src/API"
+        "${CMAKE_SOURCE_DIR}/build/hermes_src/API/jsi"
+        "${CMAKE_SOURCE_DIR}/build/hermes_src/public"
         "${HERMES_BUILD_DIR}/lib/config"
     )
     set(HERMES_VM_LIB "${HERMES_BUILD_DIR}/lib/libhermesvm_a.a")
@@ -51,8 +51,8 @@ if(VITA)
 endif()
 
 # --- stb_vorbis (compiled as C to avoid C++ warnings) ---
-add_library(stb_vorbis STATIC third_party/stb/stb_vorbis.c)
-target_include_directories(stb_vorbis PUBLIC third_party/stb)
+add_library(stb_vorbis STATIC src/vendor/stb/stb_vorbis.c)
+target_include_directories(stb_vorbis PUBLIC src/vendor/stb)
 target_compile_options(stb_vorbis PRIVATE -w)
 
 # --- Main runtime ---
@@ -73,7 +73,7 @@ add_executable(fear_and_hunger
 target_compile_definitions(fear_and_hunger PRIVATE NDEBUG)
 target_include_directories(fear_and_hunger PRIVATE
     src
-    third_party/stb
+    src/vendor/stb
     ${HERMES_INCLUDE_DIRS}
 )
 target_link_libraries(fear_and_hunger PRIVATE

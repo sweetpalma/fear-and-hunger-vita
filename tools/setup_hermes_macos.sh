@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 HERMES_COMMIT="4ec7194160be9ba7588ad76c7e817d0b1cd813b8"
-HERMES_SRC="${ROOT_DIR}/third_party/hermes"
+HERMES_SRC="${ROOT_DIR}/build/hermes_src"
 HERMES_BUILD="${ROOT_DIR}/build/hermes_macos"
 
 if [ ! -d "${HERMES_SRC}" ]; then

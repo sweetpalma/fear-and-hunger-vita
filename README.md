@@ -12,10 +12,12 @@ docker/
   bundle.Dockerfile          # Minimal Alpine image to decrypt assets & build build/game.pak
   hermes-vita.Dockerfile     # vitasdk + Static Hermes AOT cross-compile SDK (/opt/hermes-vita)
 src/
-  main.cpp                   # Entry point & SDL2/Vita input loop
+  main.cpp                   # Entry point, dedicated 48 MB HermesHeap pool, SDL2/Vita input loop
   platform.{h,cpp}           # Paths, logging, game.pak VFS
-  renderer.{h,cpp}           # SDL2 / vitaGL texture cache & quad renderer
-  canvas2d.{h,cpp}           # Software Canvas2D + stb_truetype text
+  renderer.{h,cpp}           # SDL2 / vitaGL 24 MB LRU texture cache & quad renderer
+  tilemap_renderer.{h,cpp}   # Direct GPU Tilemap renderer (autotiles, shadows, animations)
+  image_loader.{h,cpp}       # 2-thread async image decode pool (.fhtex / .png)
+  canvas2d.{h,cpp}           # Lazy-allocated Canvas2D, FHT2/FHTX LZ4 decoder, stb_truetype text
   audio.{h,cpp}              # stb_vorbis + SDL2 audio mixer
   hermes/
     runtime.{h,cpp}          # HermesRuntime lifecycle, AOT SHUnit loader, frame/input dispatch
@@ -23,14 +25,14 @@ src/
     vita_compat/             # PS Vita OSCompat + minimal patch for facebook/hermes (static_h)
   shim/
     01_env.js .. 06_runtime_loop.js  # Modular browser/Canvas2D/PIXI/MV shim (AOT-compiled)
+  vendor/
+    stb/                     # stb_image, stb_truetype, stb_vorbis
 tools/
   js_compile.py              # Bundles src/shim + compiles all 55 JS units to C via shermes
   js_patch.py                # Lexical eval() -> new Function() rewrites for Hermes
   bundle.py                  # Decrypts data/game/www and packs build/game.pak
   build_macos.sh             # Native macOS build script
   setup_hermes_macos.sh      # Optional: builds local Static Hermes for native macOS dev
-third_party/
-  stb/                       # stb_image, stb_truetype, stb_vorbis
 ```
 
 ## Quick Start (Docker Compose)
