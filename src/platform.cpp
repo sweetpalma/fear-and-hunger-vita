@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 
 #ifdef PLATFORM_VITA
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/power.h>
 #endif
@@ -28,6 +29,9 @@ struct PakEntry {
 };
 
 static FILE* g_pak_file = nullptr;
+#ifdef PLATFORM_VITA
+static SceUID g_pak_fd = -1;
+#endif
 static FILE* g_log_file = nullptr;
 static std::mutex g_pak_mu;
 static std::unordered_map<std::string, PakEntry> g_pak_index;
@@ -75,6 +79,7 @@ static bool mount_pak(const std::string& pak_path) {
     g_pak_index.clear();
     g_pak_index.reserve(count);
     size_t pos = 0;
+    uint32_t fhtex_count = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (pos + 2 > toc_bytes) { std::fclose(f); return false; }
         uint16_t plen = 0;
@@ -87,11 +92,19 @@ static bool mount_pak(const std::string& pak_path) {
         std::memcpy(&e.offset, toc_buf.data() + pos, 8);
         std::memcpy(&e.size, toc_buf.data() + pos + 8, 8);
         pos += 16;
+        if (rel.size() > 6 && rel.compare(rel.size() - 6, 6, ".fhtex") == 0) {
+            fhtex_count++;
+        }
         g_pak_index.emplace(std::move(rel), e);
     }
 
     g_pak_file = f;
-    log_info("Mounted %s (%u files indexed)", pak_path.c_str(), count);
+#ifdef PLATFORM_VITA
+    // Bypass newlib stdio's tiny 1 KB BUFSIZ with direct unbuffered sceIoPread for 10x faster PAK reads
+    std::setvbuf(g_pak_file, nullptr, _IONBF, 0);
+    g_pak_fd = sceIoOpen(pak_path.c_str(), SCE_O_RDONLY, 0);
+#endif
+    log_info("Mounted %s (%u files indexed, %u .fhtex)", pak_path.c_str(), count, fhtex_count);
     return true;
 }
 
@@ -106,6 +119,12 @@ static std::string to_pak_key(const std::string& full_path) {
 
 void shutdown() {
     std::lock_guard<std::mutex> lock(g_pak_mu);
+#ifdef PLATFORM_VITA
+    if (g_pak_fd >= 0) {
+        sceIoClose(g_pak_fd);
+        g_pak_fd = -1;
+    }
+#endif
     if (g_pak_file) {
         std::fclose(g_pak_file);
         g_pak_file = nullptr;
@@ -241,6 +260,16 @@ bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
                 const auto& e = it->second;
                 out.resize(static_cast<size_t>(e.size));
                 if (e.size > 0) {
+#ifdef PLATFORM_VITA
+                    if (g_pak_fd >= 0) {
+                        int got = sceIoPread(g_pak_fd, out.data(), static_cast<SceSize>(e.size), static_cast<SceOff>(e.offset));
+                        if (got != static_cast<int>(e.size)) {
+                            out.clear();
+                            return false;
+                        }
+                        return true;
+                    }
+#endif
                     if (fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
                         std::fread(out.data(), 1, static_cast<size_t>(e.size), g_pak_file) != static_cast<size_t>(e.size)) {
                         out.clear();

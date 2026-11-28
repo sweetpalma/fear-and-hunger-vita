@@ -173,9 +173,11 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
             static uint64_t last_oom_frame = 0;
             if (frame_num_ > last_oom_frame + 60) {
                 last_oom_frame = frame_num_;
-                platform::log_error("SDL_CreateTexture(%dx%d) failed (vram=%.1f MB, cached=%zu): %s",
+                platform::log_error("SDL_CreateTexture(%dx%d) failed (vram=%.1f MB, cached=%u): %s",
                                     canvas.width(), canvas.height(),
-                                    vram_bytes_ / (1024.0 * 1024.0), tex_cache_.size(), SDL_GetError());
+                                    vram_bytes_ / (1024.0 * 1024.0),
+                                    static_cast<unsigned>(tex_cache_.size()),
+                                    SDL_GetError() ? SDL_GetError() : "unknown");
             }
             return nullptr;
         }

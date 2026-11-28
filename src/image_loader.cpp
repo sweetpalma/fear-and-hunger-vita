@@ -22,7 +22,7 @@ void ImageLoader::start(int num_threads) {
         }
     }
     pthread_attr_destroy(&attr);
-    platform::log_info("ImageLoader started (%zu worker threads)", threads_.size());
+    platform::log_info("ImageLoader started (%u worker threads)", static_cast<unsigned>(threads_.size()));
 }
 
 void ImageLoader::shutdown() {

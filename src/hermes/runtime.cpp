@@ -26,12 +26,11 @@ bool JsRuntime::init() {
     auto cfg_builder = ::hermes::vm::RuntimeConfig::Builder()
                            .withMicrotaskQueue(true);
 #ifdef PLATFORM_VITA
-    // Pre-allocate 48 MB of 4 MB-aligned Hermes GC segments at boot while the 180 MB newlib heap
-    // is completely unfragmented. Otherwise, after Canvas2D allocates/frees 2.3 MB tilesets,
-    // memalign(4 MB, 4 MB) can fail with ENOMEM when growing from 28 MB -> 32 MB during Save!
+    // Keep Hermes heap bounded inside Vita's 200 MB newlib heap so memalign(4 MB, 4 MB)
+    // always succeeds alongside Canvas2D and battle sprites.
     auto gc_cfg = ::hermes::vm::GCConfig::Builder()
-                      .withInitHeapSize(48 * 1024 * 1024)
-                      .withMaxHeapSize(64 * 1024 * 1024)
+                      .withInitHeapSize(24 * 1024 * 1024)
+                      .withMaxHeapSize(48 * 1024 * 1024)
                       .build();
     cfg_builder.withGCConfig(gc_cfg);
 #endif

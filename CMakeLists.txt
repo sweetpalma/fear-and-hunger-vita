@@ -93,7 +93,7 @@ if(VITA)
 
     target_compile_definitions(fear_and_hunger PRIVATE PLATFORM_VITA=1 USE_LIBPNG=1)
     target_compile_options(fear_and_hunger PRIVATE -O2 -ffunction-sections -fdata-sections)
-    target_link_options(fear_and_hunger PRIVATE -Wl,--gc-sections)
+    target_link_options(fear_and_hunger PRIVATE -Wl,--gc-sections -Wl,--wrap=memalign -Wl,--wrap=free)
     find_package(SDL2 REQUIRED)
     target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIRS})
     target_link_libraries(fear_and_hunger PRIVATE

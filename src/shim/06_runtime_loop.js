@@ -78,27 +78,38 @@
                 if (e && e.stack) console.error(e.stack);
                 try { _origCatch.call(this, e); } catch (e2) {}
             };
-            // Safe LRU ImageCache: cap at 8 MPix (~32 MB) and rely on GC (_gcHandle -> ~CanvasHandleState)
+            // Safe LRU ImageCache: cap at 6 MPix (~24 MB) and rely on GC (_gcHandle -> ~CanvasHandleState)
             // to free native Canvas2D & VRAM only once no live Tilemap/Sprite references the Bitmap!
             if (typeof global.ImageCache === 'function') {
-                global.ImageCache.limit = 8 * 1000 * 1000;
+                global.ImageCache.limit = 6 * 1000 * 1000;
             }
 
             function _trimImageCacheLRU(keepCount) {
                 if (typeof ImageManager === 'undefined' || !ImageManager._imageCache || !ImageManager._imageCache._items) return;
                 var items = ImageManager._imageCache._items;
                 var candidates = [];
+                var tilesetKeys = [];
                 for (var k in items) {
                     if (k.indexOf('img/system/') === -1) {
                         var it = items[k];
                         if (it && it.bitmap && (!ImageManager._imageCache._mustBeHeld || !ImageManager._imageCache._mustBeHeld(it))) {
-                            candidates.push({ key: k, touch: it.touch || 0 });
+                            if (k.indexOf('img/tilesets/') !== -1) {
+                                tilesetKeys.push({ key: k, touch: it.touch || 0 });
+                            } else {
+                                candidates.push({ key: k, touch: it.touch || 0 });
+                            }
                         }
                     }
                 }
+                // Keep the 8 most recent tilesets pinned so walking between rooms never reloads tilesets,
+                // while keeping total Canvas2D RAM well under ~35 MB on Vita.
+                if (tilesetKeys.length > 8) {
+                    tilesetKeys.sort(function(a, b) { return a.touch - b.touch; });
+                    for (var t = 0; t < tilesetKeys.length - 8; t++) {
+                        delete items[tilesetKeys[t].key];
+                    }
+                }
                 if (candidates.length <= keepCount) return;
-                // Drop oldest cache entries (do NOT manually destroy native canvases in case a live scene holds them;
-                // Hermes GC will immediately free unreferenced ones via CanvasHandleState).
                 candidates.sort(function(a, b) { return a.touch - b.touch; });
                 var toDrop = candidates.length - keepCount;
                 for (var i = 0; i < toDrop; i++) {
@@ -106,26 +117,25 @@
                 }
             }
 
-            if (typeof global.Scene_Base === 'function' && global.Scene_Base.prototype.terminate) {
-                var _origTerminate = global.Scene_Base.prototype.terminate;
-                global.Scene_Base.prototype.terminate = function() {
-                    _origTerminate.call(this);
-                    if (__native.canvasStats().mb > 28) {
-                        _trimImageCacheLRU(16);
-                        __native.gc();
-                    }
+            if (typeof global.Scene_Base === 'function') {
+                if (global.Scene_Base.prototype.terminate) {
+                    var _origTerminate = global.Scene_Base.prototype.terminate;
+                    global.Scene_Base.prototype.terminate = function() {
+                        _origTerminate.call(this);
+                        if (__native.canvasStats().mb > 32) {
+                            _trimImageCacheLRU(10);
+                            __native.gc();
+                        }
+                    };
+                }
+                // Snappier screen fades (~0.35s total instead of ~1.6s at 30 FPS)
+                global.Scene_Base.prototype.fadeSpeed = function() {
+                    return Math.max(6, Math.round(12 / (global._vitaSpeedScale || 1.0)));
                 };
             }
             var _origGoto = SceneManager.goto;
             SceneManager.goto = function(sceneClass) {
                 var cs = __native.canvasStats();
-                if (cs.mb > 28) {
-                    _trimImageCacheLRU(16);
-                    __native.gc();
-                    cs = __native.canvasStats();
-                } else if (__native.memUsageMB() > 36) {
-                    __native.gc();
-                }
                 console.log('SceneManager.goto:', sceneClass && sceneClass.name,
                     'JS heap:', __native.memUsageMB().toFixed(1), 'MB',
                     'Canvases:', cs.count, '(' + cs.mb.toFixed(1) + ' MB)');
@@ -304,6 +314,85 @@
                 _dirtyVars.length = 0;
                 if (refreshedAny) this.refreshTileEvents();
                 this._needsRefresh = false;
+            };
+        }
+
+        // LRU cache of the last 6 parsed $dataMap objects (skips disk read + JSON.parse + metadata
+        // extraction when returning to recently visited rooms)
+        if (typeof DataManager !== 'undefined' && DataManager.loadMapData) {
+            var _vitaMapCache = {};
+            var _vitaMapOrder = [];
+            var _origLoadMapData = DataManager.loadMapData;
+            DataManager.loadMapData = function(mapId) {
+                if (mapId > 0) {
+                    if (Object.prototype.hasOwnProperty.call(_vitaMapCache, mapId)) {
+                        var idx = _vitaMapOrder.indexOf(mapId);
+                        if (idx >= 0) _vitaMapOrder.splice(idx, 1);
+                        _vitaMapOrder.push(mapId);
+                        global.$dataMap = _vitaMapCache[mapId];
+                        return;
+                    }
+                    var t0 = __native.now();
+                    var filename = 'Map' + String(mapId).padZero(3) + '.json';
+                    var raw = __native.readText('data/' + filename);
+                    if (raw) {
+                        var obj = JSON.parse(raw);
+                        global.$dataMap = obj;
+                        DataManager.onLoad(obj);
+                        _vitaMapCache[mapId] = obj;
+                        _vitaMapOrder.push(mapId);
+                        if (_vitaMapOrder.length > 4) {
+                            var evictId = _vitaMapOrder.shift();
+                            delete _vitaMapCache[evictId];
+                        }
+                        var dt = __native.now() - t0;
+                        if (dt > 50) {
+                            console.log('MapLoad (' + filename + '): ' + dt.toFixed(0) + 'ms');
+                        }
+                        return;
+                    }
+                }
+                return _origLoadMapData.call(this, mapId);
+            };
+        }
+
+        // Lazy Sprite_Picture allocation: MV creates 100 Sprite_Picture objects on every map/menu
+        // transition even when 0-3 pictures are active! Create them on-demand in z-order instead.
+        if (typeof global.Spriteset_Base === 'function' && global.Spriteset_Base.prototype.createPictures) {
+            global.Spriteset_Base.prototype.createPictures = function() {
+                var width = Graphics.boxWidth;
+                var height = Graphics.boxHeight;
+                var x = (Graphics.width - width) / 2;
+                var y = (Graphics.height - height) / 2;
+                this._pictureContainer = new global.Sprite();
+                this._pictureContainer.setFrame(x, y, width, height);
+                this._vitaPicSprites = {};
+                this._syncActivePictures();
+                this.addChild(this._pictureContainer);
+            };
+            global.Spriteset_Base.prototype._syncActivePictures = function() {
+                if (!this._pictureContainer || typeof $gameScreen === 'undefined' || !$gameScreen || !$gameScreen._pictures) return;
+                var pics = $gameScreen._pictures;
+                var map = this._vitaPicSprites || (this._vitaPicSprites = {});
+                var added = false;
+                for (var i = 1; i < pics.length; i++) {
+                    if (pics[i] && !map[i]) {
+                        var sp = new global.Sprite_Picture(i);
+                        map[i] = sp;
+                        this._pictureContainer.addChild(sp);
+                        added = true;
+                    }
+                }
+                if (added && this._pictureContainer.children.length > 1) {
+                    this._pictureContainer.children.sort(function(a, b) {
+                        return (a._pictureId || 0) - (b._pictureId || 0);
+                    });
+                }
+            };
+            var _origSbUpdate = global.Spriteset_Base.prototype.update;
+            global.Spriteset_Base.prototype.update = function() {
+                this._syncActivePictures();
+                _origSbUpdate.call(this);
             };
         }
 

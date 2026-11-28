@@ -12,10 +12,73 @@
 #ifdef PLATFORM_VITA
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
-// Vita default main thread stack is only 256 KB (too small for QuickJS parsing/eval).
-// Reserve 4 MB stack and 180 MB newlib heap (leaving ~80+ MB for GXM/SDL2 VRAM/system).
-int _newlib_heap_size_user = 180 * 1024 * 1024;
+#include <psp2/kernel/sysmem.h>
+#include <cstdint>
+#include <mutex>
+// Vita default main thread stack is only 256 KB.
+// Reserve 4 MB stack and 136 MB newlib heap (Hermes GC gets its own dedicated 68 MB sceKernelAllocMemBlock pool,
+// leaving ~50+ MB LPDDR2 + 128 MB CDRAM for GXM/SDL2/system).
+int _newlib_heap_size_user = 136 * 1024 * 1024;
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
+
+// Dedicated 64 MB OS memblock pool for 4 MB-aligned Hermes HadesGC segments via --wrap=memalign/--wrap=free.
+// Completely isolated from newlib dlmalloc so Canvas2D allocations can NEVER fragment Hermes GC segments!
+namespace {
+constexpr size_t kHermesSegSize = 4 * 1024 * 1024;
+constexpr size_t kHermesNumSegs = 16; // 64 MB usable
+constexpr size_t kHermesPoolBytes = (kHermesNumSegs + 1) * kHermesSegSize;
+
+std::mutex g_hermes_pool_mu;
+uintptr_t g_hermes_pool_base = 0;
+bool g_hermes_slot_used[kHermesNumSegs] = {};
+
+void ensure_hermes_pool() {
+    if (g_hermes_pool_base != 0) return;
+    SceUID uid = sceKernelAllocMemBlock("HermesHeap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, kHermesPoolBytes, nullptr);
+    if (uid < 0) return;
+    void* raw = nullptr;
+    if (sceKernelGetMemBlockBase(uid, &raw) < 0 || !raw) {
+        sceKernelFreeMemBlock(uid);
+        return;
+    }
+    uintptr_t addr = reinterpret_cast<uintptr_t>(raw);
+    g_hermes_pool_base = (addr + kHermesSegSize - 1) & ~(kHermesSegSize - 1);
+}
+} // namespace
+
+extern "C" {
+void* __real_memalign(size_t alignment, size_t size);
+void __real_free(void* ptr);
+
+void* __wrap_memalign(size_t alignment, size_t size) {
+    if (size == kHermesSegSize && alignment == kHermesSegSize) {
+        std::lock_guard<std::mutex> lock(g_hermes_pool_mu);
+        ensure_hermes_pool();
+        if (g_hermes_pool_base) {
+            for (size_t i = 0; i < kHermesNumSegs; ++i) {
+                if (!g_hermes_slot_used[i]) {
+                    g_hermes_slot_used[i] = true;
+                    return reinterpret_cast<void*>(g_hermes_pool_base + i * kHermesSegSize);
+                }
+            }
+        }
+    }
+    return __real_memalign(alignment, size);
+}
+
+void __wrap_free(void* ptr) {
+    uintptr_t base = g_hermes_pool_base;
+    if (base && ptr) {
+        uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+        if (addr >= base && addr < base + kHermesNumSegs * kHermesSegSize) {
+            std::lock_guard<std::mutex> lock(g_hermes_pool_mu);
+            g_hermes_slot_used[(addr - base) / kHermesSegSize] = false;
+            return;
+        }
+    }
+    __real_free(ptr);
+}
+}
 #endif
 
 namespace {

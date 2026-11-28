@@ -12,18 +12,74 @@
 
 #include <cassert>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <malloc.h>
+#include <mutex>
 #include <vector>
 
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 
 #include "llvh/Support/MathExtras.h"
 
 namespace hermes {
 namespace oscompat {
+
+namespace {
+
+// Dedicated 64 MB OS memblock pool for 4 MB-aligned Hermes HadesGC segments.
+// Completely isolated from newlib dlmalloc so Canvas2D / ImageLoader allocations
+// can NEVER fragment or starve Hermes GC segment allocations!
+constexpr size_t kSegSize = 4 * 1024 * 1024;
+constexpr size_t kNumSegs = 16; // 64 MB usable
+constexpr size_t kPoolAllocBytes = (kNumSegs + 1) * kSegSize; // +4 MB for 4 MB alignment slack
+
+std::mutex g_pool_mu;
+SceUID g_pool_uid = -1;
+uintptr_t g_pool_base = 0;
+bool g_slot_used[kNumSegs] = {};
+
+void ensure_pool_init() {
+  if (g_pool_base != 0) return;
+  SceUID uid = sceKernelAllocMemBlock("HermesHeap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, kPoolAllocBytes, nullptr);
+  if (uid < 0) return;
+  void *raw = nullptr;
+  if (sceKernelGetMemBlockBase(uid, &raw) < 0 || !raw) {
+    sceKernelFreeMemBlock(uid);
+    return;
+  }
+  g_pool_uid = uid;
+  uintptr_t addr = reinterpret_cast<uintptr_t>(raw);
+  g_pool_base = (addr + kSegSize - 1) & ~(kSegSize - 1);
+}
+
+void *pool_alloc_seg() {
+  std::lock_guard<std::mutex> lock(g_pool_mu);
+  ensure_pool_init();
+  if (!g_pool_base) return nullptr;
+  for (size_t i = 0; i < kNumSegs; ++i) {
+    if (!g_slot_used[i]) {
+      g_slot_used[i] = true;
+      return reinterpret_cast<void *>(g_pool_base + i * kSegSize);
+    }
+  }
+  return nullptr;
+}
+
+bool pool_free_seg(void *p) {
+  std::lock_guard<std::mutex> lock(g_pool_mu);
+  if (!g_pool_base) return false;
+  uintptr_t addr = reinterpret_cast<uintptr_t>(p);
+  if (addr < g_pool_base || addr >= g_pool_base + kNumSegs * kSegSize) return false;
+  size_t idx = (addr - g_pool_base) / kSegSize;
+  g_slot_used[idx] = false;
+  return true;
+}
+
+} // namespace
 
 #ifndef NDEBUG
 static size_t testPgSz = 0;
@@ -53,6 +109,12 @@ llvh::ErrorOr<void *> vm_allocate(size_t sz, void * /* hint */) {
 llvh::ErrorOr<void *>
 vm_allocate_aligned(size_t sz, size_t alignment, void * /* hint */) {
   if (alignment < page_size()) alignment = page_size();
+  if (sz == kSegSize && alignment <= kSegSize) {
+    if (void *p = pool_alloc_seg()) {
+      memset(p, 0, sz);
+      return p;
+    }
+  }
   void *p = memalign(alignment, sz);
   if (!p) {
     return std::error_code(ENOMEM, std::generic_category());
@@ -62,11 +124,15 @@ vm_allocate_aligned(size_t sz, size_t alignment, void * /* hint */) {
 }
 
 void vm_free(void *p, size_t /* sz */) {
-  free(p);
+  if (!pool_free_seg(p)) {
+    free(p);
+  }
 }
 
 void vm_free_aligned(void *p, size_t /* sz */) {
-  free(p);
+  if (!pool_free_seg(p)) {
+    free(p);
+  }
 }
 
 llvh::ErrorOr<void *>
