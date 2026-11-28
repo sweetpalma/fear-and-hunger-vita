@@ -50,6 +50,62 @@ void install_render_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
         self->renderer().end_frame();
         return jsi::Value::undefined();
     });
+
+    bind_fn(rt, native, "tilemapSetData", 3, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 3 || !args[2].isObject()) return jsi::Value::undefined();
+        int w = to_i32(rt, args[0]);
+        int h = to_i32(rt, args[1]);
+        jsi::Object arrObj = args[2].asObject(rt);
+        if (!arrObj.isArray(rt)) return jsi::Value::undefined();
+        jsi::Array arr = arrObj.asArray(rt);
+        size_t len = arr.size(rt);
+        std::vector<int32_t> data(len);
+        for (size_t i = 0; i < len; ++i) {
+            data[i] = to_i32(rt, arr.getValueAtIndex(rt, i));
+        }
+        self->tilemap().set_data(w, h, std::move(data));
+        return jsi::Value::undefined();
+    });
+
+    bind_fn(rt, native, "tilemapSetFlags", 1, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 1 || !args[0].isObject()) return jsi::Value::undefined();
+        jsi::Object arrObj = args[0].asObject(rt);
+        if (!arrObj.isArray(rt)) return jsi::Value::undefined();
+        jsi::Array arr = arrObj.asArray(rt);
+        size_t len = arr.size(rt);
+        std::vector<int32_t> flags(len);
+        for (size_t i = 0; i < len; ++i) {
+            flags[i] = to_i32(rt, arr.getValueAtIndex(rt, i));
+        }
+        self->tilemap().set_flags(std::move(flags));
+        return jsi::Value::undefined();
+    });
+
+    bind_fn(rt, native, "renderTilemap", 10, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 10 || !args[9].isObject()) return jsi::Value::undefined();
+        int layer = to_i32(rt, args[0]);
+        float ox = static_cast<float>(to_num(rt, args[1]));
+        float oy = static_cast<float>(to_num(rt, args[2]));
+        int anim = to_i32(rt, args[3]);
+        bool hwrap = to_bool(rt, args[4]);
+        bool vwrap = to_bool(rt, args[5]);
+        float off_x = static_cast<float>(to_num(rt, args[6]));
+        float off_y = static_cast<float>(to_num(rt, args[7]));
+        float alpha = static_cast<float>(to_num(rt, args[8], 1.0));
+        int bids[9] = {0};
+        jsi::Object arrObj = args[9].asObject(rt);
+        if (arrObj.isArray(rt)) {
+            jsi::Array arr = arrObj.asArray(rt);
+            size_t len = arr.size(rt);
+            for (size_t i = 0; i < len && i < 9; ++i) {
+                bids[i] = to_i32(rt, arr.getValueAtIndex(rt, i));
+            }
+        }
+        self->tilemap().render_layer(*self, self->renderer(),
+                                     layer, ox, oy, anim, hwrap, vwrap,
+                                     off_x, off_y, alpha, bids);
+        return jsi::Value::undefined();
+    });
 }
 
 } // namespace fh_jsi

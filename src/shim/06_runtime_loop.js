@@ -124,11 +124,20 @@
                     'Canvases:', cs.count, '(' + cs.mb.toFixed(1) + ' MB)');
                 return _origGoto.call(this, sceneClass);
             };
-            // Replace TDDP_FluidTimestep's 15x catch-up loop with 1 logic step per rendered frame
-            // and track update vs render milliseconds for Vita profiling.
+            // 1 logic step per rendered frame + smooth real-time movement speed compensation + profiler
             var _perfFrames = 0, _perfUpdMs = 0, _perfRenMs = 0;
+            var _lastFrameMs = __native.now();
+            global._vitaSpeedScale = 1.0;
             SceneManager.updateMain = function() {
                 var t0 = __native.now();
+                var dtMs = t0 - _lastFrameMs;
+                _lastFrameMs = t0;
+                if (dtMs > 0 && dtMs < 100) {
+                    var targetScale = dtMs / (1000.0 / 60.0);
+                    if (targetScale < 1.0) targetScale = 1.0;
+                    if (targetScale > 2.2) targetScale = 2.2;
+                    global._vitaSpeedScale = global._vitaSpeedScale * 0.8 + targetScale * 0.2;
+                }
                 this.updateInputData();
                 this.changeScene();
                 this.updateScene();
@@ -146,6 +155,18 @@
                 }
                 this.requestUpdate();
             };
+
+            // Keep walking/running/enemy speed at 1.0x real-time even at 30-45 FPS (zero extra CPU cost)
+            if (typeof global.Game_CharacterBase === 'function') {
+                var _origDistPerFrame = global.Game_CharacterBase.prototype.distancePerFrame;
+                global.Game_CharacterBase.prototype.distancePerFrame = function() {
+                    return _origDistPerFrame.call(this) * (global._vitaSpeedScale || 1.0);
+                };
+                var _origAnimWait = global.Game_CharacterBase.prototype.animationWait;
+                global.Game_CharacterBase.prototype.animationWait = function() {
+                    return Math.max(1, Math.round(_origAnimWait.call(this) / (global._vitaSpeedScale || 1.0)));
+                };
+            }
         }
 
         // --- Eliminate 73ms/frame Game_Map.refresh() storm on dense maps (Map001: 328 events) ---
@@ -447,10 +468,61 @@
             global.Scene_Map.prototype.createDarkCover = function() {};
         }
 
+        // Direct GPU Tilemap (eliminates 912x720 software canvases, JS blits, and 5.2 MB VRAM uploads)
+        if (typeof global.Tilemap === 'function') {
+            global.Tilemap.prototype._createLayers = function() {
+                this._lowerLayer = new PIXI.Container();
+                this._lowerLayer.z = 0;
+                this._lowerLayer._gpuTileLayer = 0;
+                this._lowerLayer._tilemap = this;
+                this._upperLayer = new PIXI.Container();
+                this._upperLayer.z = 4;
+                this._upperLayer._gpuTileLayer = 1;
+                this._upperLayer._tilemap = this;
+                this.addChild(this._lowerLayer);
+                this.addChild(this._upperLayer);
+            };
+            var _origSetData = global.Tilemap.prototype.setData;
+            global.Tilemap.prototype.setData = function(width, height, data) {
+                _origSetData.call(this, width, height, data);
+                if (data) __native.tilemapSetData(width, height, data);
+                if (this.flags) {
+                    this._gpuFlagsRef = this.flags;
+                    __native.tilemapSetFlags(this.flags);
+                }
+            };
+            global.Tilemap.prototype.updateTransform = function() {
+                this.animationFrame = Math.floor(this.animationCount / 30);
+                this._sortChildren();
+                PIXI.Container.prototype.updateTransform.call(this);
+            };
+            global.Tilemap.prototype._paintAllTiles = function() {};
+            global.Tilemap.prototype._updateLayerPositions = function() {};
+        }
+
         // Disable VE_FogAndOverlay (Map074 draws 3 full-screen additive scrolling fog layers = ~11ms/frame)
         if (typeof global.Spriteset_Map === 'function' && global.Spriteset_Map.prototype.createFogs) {
             global.Spriteset_Map.prototype.createFogs = function() { this._fogs = []; };
             global.Spriteset_Map.prototype.updateFogs = function() {};
+        }
+
+        // Off-screen Sprite_Character culling (Map 74/77 have 156-231 event sprites, ~85% off-screen)
+        if (typeof global.Sprite_Character === 'function' && typeof global.Game_Event === 'function') {
+            var _origScUpdate = global.Sprite_Character.prototype.update;
+            global.Sprite_Character.prototype.update = function() {
+                var ch = this._character;
+                if (ch && ch._eventId !== undefined &&
+                    (!this._animationSprites || this._animationSprites.length === 0) &&
+                    !this._balloonSprite && global.$gameMap) {
+                    var dx = ch._realX - global.$gameMap._displayX;
+                    var dy = ch._realY - global.$gameMap._displayY;
+                    if (dx < -3 || dx > 20 || dy < -3 || dy > 16) {
+                        this.visible = false;
+                        return;
+                    }
+                }
+                _origScUpdate.call(this);
+            };
         }
         var MVGraphics = global.Graphics;
         if (typeof MVGraphics !== 'undefined') {

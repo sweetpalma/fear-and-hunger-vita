@@ -79,10 +79,6 @@ def main() -> int:
         print(f"ERROR: shermes not found at {shermes}", file=sys.stderr)
         return 1
 
-    # Remove stale generated .c units before regenerating
-    for old_c in out_dir.glob("fh_*.c"):
-        old_c.unlink()
-
     # 1. Bundle src/shim/0*.js -> bootstrap.js (AOT unit #0!)
     bootstrap_js = tmp_dir / "bootstrap.js"
     bundle_shim(shim_dir, bootstrap_js)
@@ -111,11 +107,17 @@ def main() -> int:
 
     print(f"Compiling {len(modules)} JS modules with {shermes}...")
 
+    # Compile each module to a temp file and only replace <out_dir>/<c_name> if changed
+    # (preserves mtimes so incremental CMake builds only recompile modified JS units!)
+    generated_names = set()
     units = []  # (rel_path, unit_name, c_filename)
+    changed_count = 0
     for idx, (rel, compile_src) in enumerate(modules):
         unit_name = f"fh_{idx:02d}_{sanitize_ident(Path(rel).stem)}"
         c_name = f"{unit_name}.c"
         c_path = out_dir / c_name
+        tmp_c_path = tmp_dir / c_name
+        generated_names.add(c_name)
 
         cmd = [
             str(shermes),
@@ -125,14 +127,23 @@ def main() -> int:
             "-emit-c",
             f"-exported-unit={unit_name}",
             "-o",
-            str(c_path),
+            str(tmp_c_path),
             str(compile_src),
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             print(f"FAILED compiling {rel}:\n{res.stderr}", file=sys.stderr)
             return 1
+        new_bytes = tmp_c_path.read_bytes()
+        if not c_path.is_file() or c_path.read_bytes() != new_bytes:
+            c_path.write_bytes(new_bytes)
+            changed_count += 1
         units.append((rel, unit_name, c_name))
+
+    # Remove stale fh_*.c files that are no longer in the unit list
+    for old_c in out_dir.glob("fh_*.c"):
+        if old_c.name not in generated_names:
+            old_c.unlink()
 
     # Generate aot_registry.c
     reg_lines = [
@@ -168,16 +179,22 @@ def main() -> int:
         "}",
         "",
     ]
-    (out_dir / "aot_registry.c").write_text("\n".join(reg_lines), encoding="utf-8")
+    reg_text = "\n".join(reg_lines)
+    reg_path = out_dir / "aot_registry.c"
+    if not reg_path.is_file() or reg_path.read_text(encoding="utf-8") != reg_text:
+        reg_path.write_text(reg_text, encoding="utf-8")
 
     # Generate aot_sources.cmake
     cmake_lines = ["set(AOT_JS_SOURCES", '    "${CMAKE_CURRENT_LIST_DIR}/aot_registry.c"']
     for _, _, c_name in units:
         cmake_lines.append(f'    "${{CMAKE_CURRENT_LIST_DIR}}/{c_name}"')
     cmake_lines.append(")")
-    (out_dir / "aot_sources.cmake").write_text("\n".join(cmake_lines) + "\n", encoding="utf-8")
+    cmake_text = "\n".join(cmake_lines) + "\n"
+    cmake_path = out_dir / "aot_sources.cmake"
+    if not cmake_path.is_file() or cmake_path.read_text(encoding="utf-8") != cmake_text:
+        cmake_path.write_text(cmake_text, encoding="utf-8")
 
-    print(f"Done! Generated {len(units)} AOT C units + aot_registry.c in {out_dir}")
+    print(f"Done! {len(units)} AOT C units ({changed_count} updated) in {out_dir}")
     return 0
 
 

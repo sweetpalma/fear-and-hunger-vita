@@ -139,6 +139,22 @@ PLUGIN_EVAL_PATCHES = {
             "this._conditionFlags.push(eval(text));",
             "this._conditionFlags.push((new Function('subject', 'user', 'target', 'targets', 'action', 'item', 'return (' + text + ');')).call(this, subject, user, target, targets, action, item));",
         ),
+        (
+            "var homeX = eval(Yanfly.Param.BECHomePosX);",
+            "var homeX = (new Function('index', 'screenWidth', 'screenHeight', 'maxSize', 'partySize', 'statusHeight', 'return (' + Yanfly.Param.BECHomePosX + ');')).call(this, index, screenWidth, screenHeight, maxSize, partySize, statusHeight);",
+        ),
+        (
+            "var homeY = eval(Yanfly.Param.BECHomePosY);",
+            "var homeY = (new Function('index', 'screenWidth', 'screenHeight', 'maxSize', 'partySize', 'statusHeight', 'homeX', 'return (' + Yanfly.Param.BECHomePosY + ');')).call(this, index, screenWidth, screenHeight, maxSize, partySize, statusHeight, homeX);",
+        ),
+        (
+            "var homeX = eval(Yanfly.Param.BECFrontPosX);",
+            "var homeX = (new Function('index', 'screenWidth', 'screenHeight', 'maxSize', 'partySize', 'statusHeight', 'return (' + Yanfly.Param.BECFrontPosX + ');')).call(this, index, screenWidth, screenHeight, maxSize, partySize, statusHeight);",
+        ),
+        (
+            "var homeY = eval(Yanfly.Param.BECFrontPosY);",
+            "var homeY = (new Function('index', 'screenWidth', 'screenHeight', 'maxSize', 'partySize', 'statusHeight', 'homeX', 'return (' + Yanfly.Param.BECFrontPosY + ');')).call(this, index, screenWidth, screenHeight, maxSize, partySize, statusHeight, homeX);",
+        ),
     ],
     "js/plugins/YEP_BaseParamControl.js": [
         (

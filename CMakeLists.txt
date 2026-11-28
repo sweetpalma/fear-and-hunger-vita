@@ -61,6 +61,7 @@ add_executable(fear_and_hunger
     src/platform.cpp
     src/canvas2d.cpp
     src/renderer.cpp
+    src/tilemap_renderer.cpp
     src/audio.cpp
     src/hermes/runtime.cpp
     src/hermes/bindings_fs.cpp

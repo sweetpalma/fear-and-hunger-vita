@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "canvas2d.h"
 #include "renderer.h"
+#include "tilemap_renderer.h"
 
 #include <memory>
 #include <string>
@@ -41,12 +42,14 @@ public:
 
     Renderer& renderer() { return renderer_; }
     AudioEngine& audio() { return audio_; }
+    TilemapRenderer& tilemap() { return tilemap_; }
 
 private:
     void install_native_bindings();
 
     Renderer& renderer_;
     AudioEngine& audio_;
+    TilemapRenderer tilemap_;
     std::unique_ptr<facebook::hermes::HermesRuntime> rt_;
 
     int aot_units_loaded_ = 0;

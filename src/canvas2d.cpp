@@ -100,11 +100,50 @@ Canvas2D::Canvas2D(int w, int h) {
     resize(w, h);
 }
 
+void Canvas2D::mark_dirty(int x0, int y0, int x1, int y1) {
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > width_) x1 = width_;
+    if (y1 > height_) y1 = height_;
+    if (x0 >= x1 || y0 >= y1) return;
+    if (!dirty_) {
+        dirty_ = true;
+        dirty_x0_ = x0; dirty_y0_ = y0;
+        dirty_x1_ = x1; dirty_y1_ = y1;
+    } else {
+        if (x0 < dirty_x0_) dirty_x0_ = x0;
+        if (y0 < dirty_y0_) dirty_y0_ = y0;
+        if (x1 > dirty_x1_) dirty_x1_ = x1;
+        if (y1 > dirty_y1_) dirty_y1_ = y1;
+    }
+    ++version_;
+}
+
+void Canvas2D::mark_all_dirty() {
+    dirty_ = true;
+    dirty_x0_ = 0; dirty_y0_ = 0;
+    dirty_x1_ = width_; dirty_y1_ = height_;
+    ++version_;
+}
+
+bool Canvas2D::consume_dirty_rect(int& x, int& y, int& w, int& h) const {
+    if (!dirty_ || dirty_x0_ >= dirty_x1_ || dirty_y0_ >= dirty_y1_) {
+        dirty_ = false;
+        return false;
+    }
+    x = dirty_x0_;
+    y = dirty_y0_;
+    w = dirty_x1_ - dirty_x0_;
+    h = dirty_y1_ - dirty_y0_;
+    dirty_ = false;
+    return true;
+}
+
 void Canvas2D::resize(int w, int h) {
     width_ = std::max(0, w);
     height_ = std::max(0, h);
     pixels_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
-    ++version_;
+    mark_all_dirty();
 }
 
 #ifdef USE_LIBPNG
@@ -186,7 +225,7 @@ bool Canvas2D::load_from_image_file(const std::string& full_path) {
     if (decode_png_libpng(bytes.data(), bytes.size(), pw, ph, pixels_)) {
         width_ = pw;
         height_ = ph;
-        ++version_;
+        mark_all_dirty();
         return true;
     }
 #endif
@@ -200,7 +239,7 @@ bool Canvas2D::load_from_image_file(const std::string& full_path) {
     height_ = h;
     pixels_.assign(img, img + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
     stbi_image_free(img);
-    ++version_;
+    mark_all_dirty();
     return true;
 }
 
@@ -425,7 +464,7 @@ void Canvas2D::clear_rect(float x, float y, float w, float h) {
             std::memset(&pixels_[(static_cast<size_t>(py) * width_ + x0) * 4], 0, static_cast<size_t>(x1 - x0) * 4);
         }
     }
-    ++version_;
+    mark_dirty(x0, y0, x1, y1);
 }
 
 void Canvas2D::fill_rect(float x, float y, float w, float h) {
@@ -476,7 +515,7 @@ void Canvas2D::fill_rect(float x, float y, float w, float h) {
             }
         }
     }
-    ++version_;
+    mark_dirty(x0, y0, x1, y1);
 }
 
 void Canvas2D::stroke_rect(float x, float y, float w, float h) {
@@ -531,7 +570,7 @@ void Canvas2D::fill_circle(float cx, float cy, float radius) {
             }
         }
     }
-    ++version_;
+    mark_dirty(x0, y0, x1, y1);
 }
 
 void Canvas2D::draw_image(const Canvas2D& src,
@@ -583,7 +622,7 @@ void Canvas2D::draw_image(const Canvas2D& src,
                     }
                 }
             }
-            ++version_;
+            mark_dirty(rx0, ry0, rx1, ry1);
             return;
         }
     }
@@ -602,7 +641,7 @@ void Canvas2D::draw_image(const Canvas2D& src,
             blend_pixel(px, py, {sp[0], sp[1], sp[2], sp[3]});
         }
     }
-    ++version_;
+    mark_dirty(x0, y0, x1, y1);
 }
 
 float Canvas2D::measure_text(const std::string& text) const {
@@ -691,7 +730,7 @@ void Canvas2D::draw_text_impl(const std::string& text, float x, float y, float m
         pen_x += adv * scale * x_scale;
         prev = cp;
     }
-    ++version_;
+    mark_all_dirty();
 }
 
 void Canvas2D::fill_text(const std::string& text, float x, float y, float max_width) {
@@ -730,5 +769,5 @@ void Canvas2D::put_image_data(const uint8_t* data, int x, int y, int w, int h) {
             dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
         }
     }
-    ++version_;
+    mark_dirty(x, y, x + w, y + h);
 }

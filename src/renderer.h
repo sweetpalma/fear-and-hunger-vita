@@ -47,17 +47,24 @@ private:
     };
 
     SDL_Texture* sync_texture(int canvas_id, const Canvas2D& canvas);
-    void evict_textures_if_needed();
+    bool evict_oldest_texture(int keep_canvas_id);
+    void evict_textures_if_needed(size_t extra_bytes = 0, int keep_canvas_id = -1);
 
     bool headless_ = false;
     int logical_w_ = 816;
     int logical_h_ = 624;
     uint64_t frame_num_ = 0;
     size_t vram_bytes_ = 0;
-    static constexpr size_t kMaxVramBytes = 64 * 1024 * 1024; // 64 MB budget (safe for Vita 128 MB VRAM)
+#ifdef PLATFORM_VITA
+    static constexpr size_t kMaxVramBytes = 24 * 1024 * 1024; // 24 MB budget (safe for vitaGL + streaming shadow buffers)
+#else
+    static constexpr size_t kMaxVramBytes = 64 * 1024 * 1024;
+#endif
 
     SDL_Window* window_ = nullptr;
     SDL_Renderer* sdl_renderer_ = nullptr;
+    SDL_Texture* target_tex_ = nullptr;
+    int present_x_ = 0, present_y_ = 0, present_w_ = 816, present_h_ = 624;
     std::unordered_map<int, CachedTex> tex_cache_;
 
     // Headless software framebuffer (RGBA8888)

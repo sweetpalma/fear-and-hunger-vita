@@ -261,6 +261,37 @@
         var nsx = sx * (node.scale ? node.scale.x : 1);
         var nsy = sy * (node.scale ? node.scale.y : 1);
 
+        // GPU Tilemap layer (bypasses 912x720 software Tilemap canvases completely)
+        if (node._gpuTileLayer !== undefined && node._tilemap) {
+            var tm = node._tilemap;
+            if (tm.bitmaps) {
+                var bids = tm._gpuBitmapIds || (tm._gpuBitmapIds = [0,0,0,0,0,0,0,0,0]);
+                for (var bi = 0; bi < 9; bi++) {
+                    var bm = tm.bitmaps[bi];
+                    if (bm) {
+                        var cid = (bm.__canvas && bm.__canvas._id) || (bm._image && bm._image._id) || 0;
+                        bids[bi] = cid;
+                    } else {
+                        bids[bi] = 0;
+                    }
+                }
+                if (tm._gpuFlagsRef !== tm.flags && tm.flags) {
+                    tm._gpuFlagsRef = tm.flags;
+                    __native.tilemapSetFlags(tm.flags);
+                }
+                _renderDrawCount++;
+                __native.renderTilemap(
+                    node._gpuTileLayer,
+                    tm.origin ? tm.origin.x : 0,
+                    tm.origin ? tm.origin.y : 0,
+                    tm.animationFrame || 0,
+                    !!tm.horizontalWrap,
+                    !!tm.verticalWrap,
+                    nx, ny, curAlpha, bids
+                );
+            }
+            return;
+        }
         // Graphics shapes (e.g. ScreenSprite fade)
         if (node instanceof Graphics && node._shapes.length > 0 && !node.isMask) {
             for (var s = 0; s < node._shapes.length; s++) {

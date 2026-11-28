@@ -55,7 +55,8 @@ public:
     int height() const { return height_; }
     uint64_t version() const { return version_; }
     const uint8_t* pixels() const { return pixels_.data(); }
-    uint8_t* pixels_mut() { ++version_; return pixels_.data(); }
+    uint8_t* pixels_mut() { mark_all_dirty(); return pixels_.data(); }
+    bool consume_dirty_rect(int& x, int& y, int& w, int& h) const;
 
     void resize(int w, int h);
     bool load_from_image_file(const std::string& full_path);
@@ -101,10 +102,14 @@ public:
 private:
     void blend_pixel(int x, int y, RGBA src);
     void draw_text_impl(const std::string& text, float x, float y, float max_width, RGBA color, bool is_stroke);
+    void mark_dirty(int x0, int y0, int x1, int y1);
+    void mark_all_dirty();
 
     int width_ = 0;
     int height_ = 0;
     uint64_t version_ = 1;
+    mutable bool dirty_ = true;
+    mutable int dirty_x0_ = 0, dirty_y0_ = 0, dirty_x1_ = 0, dirty_y1_ = 0;
     std::vector<uint8_t> pixels_; // RGBA8888
     CanvasState state_;
     std::vector<CanvasState> stack_;
