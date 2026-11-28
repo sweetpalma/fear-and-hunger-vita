@@ -47,19 +47,36 @@ struct CanvasState {
     int clip_x = 0, clip_y = 0, clip_w = 0, clip_h = 0;
 };
 
+enum class PixelFormat : uint8_t {
+    RGBA8888 = 0, // 4 bytes/px: R, G, B, A
+    RGB565   = 1, // 2 bytes/px: uint16_t (R5<<11 | G6<<5 | B5)
+    RGBA4444 = 2  // 2 bytes/px: uint16_t (R4<<12 | G4<<8 | B4<<4 | A4)
+};
+
 class Canvas2D {
 public:
     Canvas2D(int w, int h);
 
     int width() const { return width_; }
     int height() const { return height_; }
+    int phys_width() const { return phys_width_; }
+    int phys_height() const { return phys_height_; }
+    bool is_half_res() const { return half_res_; }
+    PixelFormat format() const { return format_; }
+    int bytes_per_pixel() const { return format_ == PixelFormat::RGBA8888 ? 4 : 2; }
+    size_t byte_size() const { return pixels_.size(); }
+    bool is_file_backed() const { return !source_path_.empty(); }
+    bool is_empty_transparent() const { return pixels_.empty() && source_path_.empty(); }
     uint64_t version() const { return version_; }
     const uint8_t* pixels() const { return pixels_.data(); }
-    uint8_t* pixels_mut() { mark_all_dirty(); return pixels_.data(); }
+    uint8_t* pixels_mut() { ensure_pixels_allocated(); mark_all_dirty(); return pixels_.data(); }
     bool consume_dirty_rect(int& x, int& y, int& w, int& h) const;
 
     void resize(int w, int h);
     bool load_from_image_file(const std::string& full_path);
+    bool ensure_pixels_loaded() const;
+    void unload_cpu_pixels() const;
+    void adjust_tone(int r, int g, int b);
 
     // State
     void save();
@@ -100,6 +117,9 @@ public:
     static bool load_default_font(const std::string& ttf_path);
 
 private:
+    bool ensure_pixels_allocated();
+    void ensure_rgba8888();
+    RGBA read_pixel(int phys_x, int phys_y) const;
     void blend_pixel(int x, int y, RGBA src);
     void draw_text_impl(const std::string& text, float x, float y, float max_width, RGBA color, bool is_stroke);
     void mark_dirty(int x0, int y0, int x1, int y1);
@@ -107,10 +127,15 @@ private:
 
     int width_ = 0;
     int height_ = 0;
+    mutable int phys_width_ = 0;
+    mutable int phys_height_ = 0;
+    mutable bool half_res_ = false;
+    mutable PixelFormat format_ = PixelFormat::RGBA8888;
+    std::string source_path_;
     uint64_t version_ = 1;
     mutable bool dirty_ = true;
     mutable int dirty_x0_ = 0, dirty_y0_ = 0, dirty_x1_ = 0, dirty_y1_ = 0;
-    std::vector<uint8_t> pixels_; // RGBA8888
+    mutable std::vector<uint8_t> pixels_;
     CanvasState state_;
     std::vector<CanvasState> stack_;
 };

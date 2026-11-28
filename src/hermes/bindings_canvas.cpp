@@ -281,6 +281,14 @@ void install_canvas_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
         }
         return jsi::Value::undefined();
     });
+
+    bind_fn(rt, native, "canvasAdjustTone", 4, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 4) return jsi::Value::undefined();
+        if (auto* c = self->get_canvas(to_i32(rt, args[0]))) {
+            c->adjust_tone(to_i32(rt, args[1]), to_i32(rt, args[2]), to_i32(rt, args[3]));
+        }
+        return jsi::Value::undefined();
+    });
 }
 
 } // namespace fh_jsi

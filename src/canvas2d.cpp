@@ -142,8 +142,104 @@ bool Canvas2D::consume_dirty_rect(int& x, int& y, int& w, int& h) const {
 void Canvas2D::resize(int w, int h) {
     width_ = std::max(0, w);
     height_ = std::max(0, h);
-    pixels_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
+    phys_width_ = width_;
+    phys_height_ = height_;
+    half_res_ = false;
+    format_ = PixelFormat::RGBA8888;
+    source_path_.clear();
+    // Lazy allocation: newly created or resized canvases start with 0 bytes allocated!
+    // Backing memory is only allocated on the first actual drawing operation.
+    pixels_.clear();
+    pixels_.shrink_to_fit();
     mark_all_dirty();
+}
+
+bool Canvas2D::ensure_pixels_allocated() {
+    if (!pixels_.empty()) {
+        if (format_ != PixelFormat::RGBA8888 || half_res_) {
+            ensure_rgba8888();
+        }
+        return !pixels_.empty();
+    }
+    if (!source_path_.empty()) {
+        if (ensure_pixels_loaded()) {
+            source_path_.clear(); // Becoming mutable
+            ensure_rgba8888();
+            return !pixels_.empty();
+        }
+    }
+    if (width_ <= 0 || height_ <= 0) return false;
+    phys_width_ = width_;
+    phys_height_ = height_;
+    half_res_ = false;
+    format_ = PixelFormat::RGBA8888;
+    pixels_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
+    return true;
+}
+
+void Canvas2D::unload_cpu_pixels() const {
+    if (!source_path_.empty() && !pixels_.empty()) {
+        pixels_.clear();
+        pixels_.shrink_to_fit();
+    }
+}
+
+RGBA Canvas2D::read_pixel(int phys_x, int phys_y) const {
+    if (pixels_.empty()) return {0, 0, 0, 0};
+    size_t idx = static_cast<size_t>(phys_y) * static_cast<size_t>(phys_width_) + static_cast<size_t>(phys_x);
+    if (format_ == PixelFormat::RGBA8888) {
+        const uint8_t* p = &pixels_[idx * 4];
+        return {p[0], p[1], p[2], p[3]};
+    }
+    uint16_t v = 0;
+    std::memcpy(&v, &pixels_[idx * 2], 2);
+    if (format_ == PixelFormat::RGB565) {
+        uint8_t r5 = static_cast<uint8_t>((v >> 11) & 0x1F);
+        uint8_t g6 = static_cast<uint8_t>((v >> 5) & 0x3F);
+        uint8_t b5 = static_cast<uint8_t>(v & 0x1F);
+        return {
+            static_cast<uint8_t>((r5 << 3) | (r5 >> 2)),
+            static_cast<uint8_t>((g6 << 2) | (g6 >> 4)),
+            static_cast<uint8_t>((b5 << 3) | (b5 >> 2)),
+            255
+        };
+    } else {
+        uint8_t r4 = static_cast<uint8_t>((v >> 12) & 0x0F);
+        uint8_t g4 = static_cast<uint8_t>((v >> 8) & 0x0F);
+        uint8_t b4 = static_cast<uint8_t>((v >> 4) & 0x0F);
+        uint8_t a4 = static_cast<uint8_t>(v & 0x0F);
+        return {
+            static_cast<uint8_t>((r4 << 4) | r4),
+            static_cast<uint8_t>((g4 << 4) | g4),
+            static_cast<uint8_t>((b4 << 4) | b4),
+            static_cast<uint8_t>((a4 << 4) | a4)
+        };
+    }
+}
+
+void Canvas2D::ensure_rgba8888() {
+    if (!pixels_.empty() && format_ == PixelFormat::RGBA8888 && !half_res_) return;
+    if (pixels_.empty() && !source_path_.empty()) {
+        ensure_pixels_loaded();
+    }
+    source_path_.clear(); // Becoming mutable
+    std::vector<uint8_t> rgba(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
+    if (!pixels_.empty() && phys_width_ > 0 && phys_height_ > 0) {
+        for (int y = 0; y < height_; ++y) {
+            int py = half_res_ ? std::min(phys_height_ - 1, y >> 1) : y;
+            for (int x = 0; x < width_; ++x) {
+                int px = half_res_ ? std::min(phys_width_ - 1, x >> 1) : x;
+                RGBA c = read_pixel(px, py);
+                uint8_t* dp = &rgba[(static_cast<size_t>(y) * width_ + x) * 4];
+                dp[0] = c.r; dp[1] = c.g; dp[2] = c.b; dp[3] = c.a;
+            }
+        }
+    }
+    pixels_.swap(rgba);
+    phys_width_ = width_;
+    phys_height_ = height_;
+    half_res_ = false;
+    format_ = PixelFormat::RGBA8888;
 }
 
 #ifdef USE_LIBPNG
@@ -290,9 +386,61 @@ bool decode_fhtex(const uint8_t* data, size_t size, int& out_w, int& out_h, std:
     return true;
 }
 
+// FHT2: 20-byte header <4sIIII (magic, phys_w, phys_h, flags, comp_size)
+// flags: low byte 1=RGB565, 2=RGBA4444; bit 0x100 = half_res (logical = 2x physical)
+bool decode_fhtex2(const uint8_t* data, size_t size,
+                   int& out_log_w, int& out_log_h,
+                   int& out_phys_w, int& out_phys_h,
+                   PixelFormat& out_fmt, bool& out_half_res,
+                   std::vector<uint8_t>& out_pixels) {
+    if (size < 20 || std::memcmp(data, "FHT2", 4) != 0) return false;
+    uint32_t phys_w = 0, phys_h = 0, flags = 0, comp_size = 0;
+    std::memcpy(&phys_w, data + 4, 4);
+    std::memcpy(&phys_h, data + 8, 4);
+    std::memcpy(&flags, data + 12, 4);
+    std::memcpy(&comp_size, data + 16, 4);
+    if (phys_w == 0 || phys_h == 0 || phys_w > 8192 || phys_h > 8192 || 20u + comp_size > size) return false;
+
+    uint32_t fmt_code = flags & 0xFF;
+    bool half_res = (flags & 0x100) != 0;
+    PixelFormat fmt = PixelFormat::RGBA8888;
+    size_t bpp = 4;
+    if (fmt_code == 1) { fmt = PixelFormat::RGB565; bpp = 2; }
+    else if (fmt_code == 2) { fmt = PixelFormat::RGBA4444; bpp = 2; }
+
+    size_t raw_size = static_cast<size_t>(phys_w) * static_cast<size_t>(phys_h) * bpp;
+    out_pixels.resize(raw_size);
+    if (!lz4_decompress_block(data + 20, comp_size, out_pixels.data(), raw_size)) {
+        out_pixels.clear();
+        return false;
+    }
+    out_phys_w = static_cast<int>(phys_w);
+    out_phys_h = static_cast<int>(phys_h);
+    out_log_w = half_res ? out_phys_w * 2 : out_phys_w;
+    out_log_h = half_res ? out_phys_h * 2 : out_phys_h;
+    out_fmt = fmt;
+    out_half_res = half_res;
+    return true;
+}
+
 } // namespace
 
 bool Canvas2D::load_from_image_file(const std::string& full_path) {
+    source_path_ = full_path;
+    pixels_.clear();
+    if (!ensure_pixels_loaded()) {
+        source_path_.clear();
+        return false;
+    }
+    mark_all_dirty();
+    return true;
+}
+
+bool Canvas2D::ensure_pixels_loaded() const {
+    if (!pixels_.empty()) return true;
+    if (source_path_.empty()) return false;
+
+    const std::string& full_path = source_path_;
     std::vector<uint8_t> bytes;
     // Fast path: try pre-decoded LZ4 .fhtex texture first (~30x faster than libpng on Vita)
     if (full_path.size() > 4 &&
@@ -300,11 +448,26 @@ bool Canvas2D::load_from_image_file(const std::string& full_path) {
          full_path.compare(full_path.size() - 4, 4, ".PNG") == 0)) {
         std::string fhtex_path = full_path.substr(0, full_path.size() - 4) + ".fhtex";
         if (platform::read_file_bytes(fhtex_path, bytes)) {
+            int lw = 0, lh = 0, pw = 0, ph = 0;
+            PixelFormat fmt = PixelFormat::RGBA8888;
+            bool hres = false;
+            if (decode_fhtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_)) {
+                const_cast<Canvas2D*>(this)->width_ = lw;
+                const_cast<Canvas2D*>(this)->height_ = lh;
+                phys_width_ = pw;
+                phys_height_ = ph;
+                format_ = fmt;
+                half_res_ = hres;
+                return true;
+            }
             int fw = 0, fh = 0;
             if (decode_fhtex(bytes.data(), bytes.size(), fw, fh, pixels_)) {
-                width_ = fw;
-                height_ = fh;
-                mark_all_dirty();
+                const_cast<Canvas2D*>(this)->width_ = fw;
+                const_cast<Canvas2D*>(this)->height_ = fh;
+                phys_width_ = fw;
+                phys_height_ = fh;
+                format_ = PixelFormat::RGBA8888;
+                half_res_ = false;
                 return true;
             }
             bytes.clear();
@@ -315,21 +478,39 @@ bool Canvas2D::load_from_image_file(const std::string& full_path) {
         return false;
     }
     // Also handle .fhtex directly if requested
-    if (bytes.size() >= 16 && std::memcmp(bytes.data(), "FHTX", 4) == 0) {
+    if (bytes.size() >= 16) {
+        int lw = 0, lh = 0, pw = 0, ph = 0;
+        PixelFormat fmt = PixelFormat::RGBA8888;
+        bool hres = false;
+        if (decode_fhtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_)) {
+            const_cast<Canvas2D*>(this)->width_ = lw;
+            const_cast<Canvas2D*>(this)->height_ = lh;
+            phys_width_ = pw;
+            phys_height_ = ph;
+            format_ = fmt;
+            half_res_ = hres;
+            return true;
+        }
         int fw = 0, fh = 0;
         if (decode_fhtex(bytes.data(), bytes.size(), fw, fh, pixels_)) {
-            width_ = fw;
-            height_ = fh;
-            mark_all_dirty();
+            const_cast<Canvas2D*>(this)->width_ = fw;
+            const_cast<Canvas2D*>(this)->height_ = fh;
+            phys_width_ = fw;
+            phys_height_ = fh;
+            format_ = PixelFormat::RGBA8888;
+            half_res_ = false;
             return true;
         }
     }
 #ifdef USE_LIBPNG
     int pw = 0, ph = 0;
     if (decode_png_libpng(bytes.data(), bytes.size(), pw, ph, pixels_)) {
-        width_ = pw;
-        height_ = ph;
-        mark_all_dirty();
+        const_cast<Canvas2D*>(this)->width_ = pw;
+        const_cast<Canvas2D*>(this)->height_ = ph;
+        phys_width_ = pw;
+        phys_height_ = ph;
+        format_ = PixelFormat::RGBA8888;
+        half_res_ = false;
         return true;
     }
 #endif
@@ -339,11 +520,14 @@ bool Canvas2D::load_from_image_file(const std::string& full_path) {
         platform::log_error("stbi_load failed for %s: %s", full_path.c_str(), stbi_failure_reason());
         return false;
     }
-    width_ = w;
-    height_ = h;
+    const_cast<Canvas2D*>(this)->width_ = w;
+    const_cast<Canvas2D*>(this)->height_ = h;
+    phys_width_ = w;
+    phys_height_ = h;
+    format_ = PixelFormat::RGBA8888;
+    half_res_ = false;
     pixels_.assign(img, img + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
     stbi_image_free(img);
-    mark_all_dirty();
     return true;
 }
 
@@ -563,6 +747,21 @@ void Canvas2D::clear_rect(float x, float y, float w, float h) {
     int y0 = std::max(0, static_cast<int>(std::floor(y)));
     int x1 = std::min(width_, static_cast<int>(std::ceil(x + w)));
     int y1 = std::min(height_, static_cast<int>(std::ceil(y + h)));
+    if (x0 >= x1 || y0 >= y1) return;
+
+    // If the canvas is already empty/unallocated and not file-backed, clearing is a no-op!
+    if (pixels_.empty() && source_path_.empty()) {
+        return;
+    }
+    // If clearing the entire canvas, free the CPU buffer back to 0 bytes!
+    if (x0 <= 0 && y0 <= 0 && x1 >= width_ && y1 >= height_) {
+        source_path_.clear();
+        pixels_.clear();
+        pixels_.shrink_to_fit();
+        mark_all_dirty();
+        return;
+    }
+    if (!ensure_pixels_allocated()) return;
     for (int py = y0; py < y1; ++py) {
         if (x1 > x0) {
             std::memset(&pixels_[(static_cast<size_t>(py) * width_ + x0) * 4], 0, static_cast<size_t>(x1 - x0) * 4);
@@ -576,6 +775,8 @@ void Canvas2D::fill_rect(float x, float y, float w, float h) {
     int y0 = std::max(0, static_cast<int>(std::floor(y)));
     int x1 = std::min(width_, static_cast<int>(std::ceil(x + w)));
     int y1 = std::min(height_, static_cast<int>(std::ceil(y + h)));
+    if (x0 >= x1 || y0 >= y1) return;
+    if (!ensure_pixels_allocated()) return;
 
     if (!state_.use_fill_gradient) {
         // Fast path: opaque solid fill without clip
@@ -642,6 +843,8 @@ void Canvas2D::fill_circle(float cx, float cy, float radius) {
     int y0 = std::max(0, static_cast<int>(std::floor(cy - radius)));
     int x1 = std::min(width_, static_cast<int>(std::ceil(cx + radius)));
     int y1 = std::min(height_, static_cast<int>(std::ceil(cy + radius)));
+    if (x0 >= x1 || y0 >= y1) return;
+    if (!ensure_pixels_allocated()) return;
     float r2 = radius * radius;
     const auto& g = state_.fill_gradient;
 
@@ -681,16 +884,20 @@ void Canvas2D::draw_image(const Canvas2D& src,
                           float sx, float sy, float sw, float sh,
                           float dx, float dy, float dw, float dh) {
     if (src.width_ <= 0 || src.height_ <= 0 || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    if (src.is_empty_transparent()) return;
+    if (!src.ensure_pixels_loaded()) return;
 
     int x0 = std::max(0, static_cast<int>(std::floor(dx)));
     int y0 = std::max(0, static_cast<int>(std::floor(dy)));
     int x1 = std::min(width_, static_cast<int>(std::ceil(dx + dw)));
     int y1 = std::min(height_, static_cast<int>(std::ceil(dy + dh)));
     if (x0 >= x1 || y0 >= y1) return;
+    if (!ensure_pixels_allocated()) return;
 
-    // Fast integer path for 1:1 unclipped SourceOver / Copy blits (covers 95% of Tilemap & Window blits)
+    // Fast integer path for 1:1 unclipped SourceOver / Copy blits when src is RGBA8888 full-res
     bool is_1to1 = (std::abs(sw - dw) < 0.01f && std::abs(sh - dh) < 0.01f);
-    if (is_1to1 && !state_.has_clip && state_.global_alpha >= 0.999f &&
+    if (src.format_ == PixelFormat::RGBA8888 && !src.half_res_ &&
+        is_1to1 && !state_.has_clip && state_.global_alpha >= 0.999f &&
         (state_.composite == CompositeOp::SourceOver || state_.composite == CompositeOp::Copy)) {
         int off_x = static_cast<int>(std::floor(sx)) - static_cast<int>(std::floor(dx));
         int off_y = static_cast<int>(std::floor(sy)) - static_cast<int>(std::floor(dy));
@@ -737,12 +944,14 @@ void Canvas2D::draw_image(const Canvas2D& src,
     for (int py = y0; py < y1; ++py) {
         int src_y = static_cast<int>(std::floor(sy + (py - dy) * scale_y));
         if (src_y < 0 || src_y >= src.height_) continue;
+        int phys_y = src.half_res_ ? std::min(src.phys_height_ - 1, src_y >> 1) : src_y;
         for (int px = x0; px < x1; ++px) {
             int src_x = static_cast<int>(std::floor(sx + (px - dx) * scale_x));
             if (src_x < 0 || src_x >= src.width_) continue;
-            const uint8_t* sp = &src.pixels_[(static_cast<size_t>(src_y) * src.width_ + src_x) * 4];
-            if (sp[3] == 0 && state_.composite == CompositeOp::SourceOver) continue;
-            blend_pixel(px, py, {sp[0], sp[1], sp[2], sp[3]});
+            int phys_x = src.half_res_ ? std::min(src.phys_width_ - 1, src_x >> 1) : src_x;
+            RGBA c = src.read_pixel(phys_x, phys_y);
+            if (c.a == 0 && state_.composite == CompositeOp::SourceOver) continue;
+            blend_pixel(px, py, c);
         }
     }
     mark_dirty(x0, y0, x1, y1);
@@ -771,6 +980,7 @@ float Canvas2D::measure_text(const std::string& text) const {
 
 void Canvas2D::draw_text_impl(const std::string& text, float x, float y, float max_width, RGBA color, bool is_stroke) {
     if (!g_font.loaded || text.empty()) return;
+    if (!ensure_pixels_allocated()) return;
 
     float measured = measure_text(text);
     float x_scale = 1.0f;
@@ -847,21 +1057,26 @@ void Canvas2D::stroke_text(const std::string& text, float x, float y, float max_
 
 void Canvas2D::get_image_data(int x, int y, int w, int h, std::vector<uint8_t>& out) const {
     out.assign(static_cast<size_t>(std::max(0, w)) * static_cast<size_t>(std::max(0, h)) * 4, 0);
+    if (is_empty_transparent()) return;
+    if (!ensure_pixels_loaded()) return;
     for (int py = 0; py < h; ++py) {
         int sy = y + py;
         if (sy < 0 || sy >= height_) continue;
+        int phys_y = half_res_ ? std::min(phys_height_ - 1, sy >> 1) : sy;
         for (int px = 0; px < w; ++px) {
             int sx = x + px;
             if (sx < 0 || sx >= width_) continue;
-            const uint8_t* sp = &pixels_[(static_cast<size_t>(sy) * width_ + sx) * 4];
+            int phys_x = half_res_ ? std::min(phys_width_ - 1, sx >> 1) : sx;
+            RGBA c = read_pixel(phys_x, phys_y);
             uint8_t* dp = &out[(static_cast<size_t>(py) * w + px) * 4];
-            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+            dp[0] = c.r; dp[1] = c.g; dp[2] = c.b; dp[3] = c.a;
         }
     }
 }
 
 void Canvas2D::put_image_data(const uint8_t* data, int x, int y, int w, int h) {
     if (!data) return;
+    if (!ensure_pixels_allocated()) return;
     for (int py = 0; py < h; ++py) {
         int dy = y + py;
         if (dy < 0 || dy >= height_) continue;
@@ -874,4 +1089,48 @@ void Canvas2D::put_image_data(const uint8_t* data, int x, int y, int w, int h) {
         }
     }
     mark_dirty(x, y, x + w, y + h);
+}
+
+void Canvas2D::adjust_tone(int r, int g, int b) {
+    if ((r == 0 && g == 0 && b == 0) || width_ <= 0 || height_ <= 0) return;
+    if (is_empty_transparent()) return;
+    if (!ensure_pixels_loaded()) return;
+    source_path_.clear(); // Becoming mutable
+    size_t count = static_cast<size_t>(phys_width_) * static_cast<size_t>(phys_height_);
+    if (format_ == PixelFormat::RGBA8888) {
+        uint8_t* p = pixels_.data();
+        for (size_t i = 0; i < count; ++i, p += 4) {
+            if (p[3] == 0) continue;
+            p[0] = clamp_u8(static_cast<int>(p[0]) + r);
+            p[1] = clamp_u8(static_cast<int>(p[1]) + g);
+            p[2] = clamp_u8(static_cast<int>(p[2]) + b);
+        }
+    } else if (format_ == PixelFormat::RGB565) {
+        uint16_t* p = reinterpret_cast<uint16_t*>(pixels_.data());
+        for (size_t i = 0; i < count; ++i) {
+            uint16_t v = p[i];
+            int r8 = (((v >> 11) & 0x1F) << 3) + r;
+            int g8 = (((v >> 5) & 0x3F) << 2) + g;
+            int b8 = ((v & 0x1F) << 3) + b;
+            uint16_t nr = static_cast<uint16_t>(clamp_u8(r8) >> 3);
+            uint16_t ng = static_cast<uint16_t>(clamp_u8(g8) >> 2);
+            uint16_t nb = static_cast<uint16_t>(clamp_u8(b8) >> 3);
+            p[i] = static_cast<uint16_t>((nr << 11) | (ng << 5) | nb);
+        }
+    } else if (format_ == PixelFormat::RGBA4444) {
+        uint16_t* p = reinterpret_cast<uint16_t*>(pixels_.data());
+        for (size_t i = 0; i < count; ++i) {
+            uint16_t v = p[i];
+            uint16_t a4 = v & 0x0F;
+            if (a4 == 0) continue;
+            int r8 = (((v >> 12) & 0x0F) * 17) + r;
+            int g8 = (((v >> 8) & 0x0F) * 17) + g;
+            int b8 = (((v >> 4) & 0x0F) * 17) + b;
+            uint16_t nr = static_cast<uint16_t>(clamp_u8(r8) >> 4);
+            uint16_t ng = static_cast<uint16_t>(clamp_u8(g8) >> 4);
+            uint16_t nb = static_cast<uint16_t>(clamp_u8(b8) >> 4);
+            p[i] = static_cast<uint16_t>((nr << 12) | (ng << 8) | (nb << 4) | a4);
+        }
+    }
+    mark_all_dirty();
 }

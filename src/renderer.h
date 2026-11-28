@@ -41,6 +41,7 @@ private:
         SDL_Texture* tex = nullptr;
         int w = 0;
         int h = 0;
+        PixelFormat fmt = PixelFormat::RGBA8888;
         uint64_t version = 0;
         uint64_t last_used_frame = 0;
         size_t bytes = 0;

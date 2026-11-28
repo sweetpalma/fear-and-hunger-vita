@@ -39,6 +39,7 @@ public:
     int create_canvas(int w, int h);
     int adopt_canvas(std::unique_ptr<Canvas2D> canvas);
     void destroy_canvas(int id);
+    bool is_shutting_down() const { return shutting_down_; }
     size_t canvas_count() const { return canvases_.size(); }
     size_t canvas_bytes() const;
 
@@ -59,6 +60,7 @@ private:
 
     int aot_units_loaded_ = 0;
     int eval_depth_ = 0;
+    bool shutting_down_ = false;
     std::vector<std::string> pending_scripts_;
 
     int next_canvas_id_ = 1;

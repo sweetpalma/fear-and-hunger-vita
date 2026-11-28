@@ -47,6 +47,7 @@ bool JsRuntime::init() {
 }
 
 void JsRuntime::shutdown() {
+    shutting_down_ = true;
     image_loader_.shutdown();
     if (rt_) {
         platform::log_info("Static Hermes shutdown (AOT units executed: %d)", aot_units_loaded_);
@@ -257,7 +258,9 @@ Canvas2D* JsRuntime::get_canvas(int id) {
 }
 
 void JsRuntime::destroy_canvas(int id) {
-    renderer_.release_texture(id);
+    if (!shutting_down_) {
+        renderer_.release_texture(id);
+    }
     canvases_.erase(id);
 }
 
@@ -265,7 +268,7 @@ size_t JsRuntime::canvas_bytes() const {
     size_t total = 0;
     for (const auto& kv : canvases_) {
         if (kv.second) {
-            total += static_cast<size_t>(kv.second->width()) * static_cast<size_t>(kv.second->height()) * 4;
+            total += kv.second->byte_size();
         }
     }
     return total;

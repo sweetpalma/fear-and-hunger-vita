@@ -117,22 +117,70 @@
                 }
             }
 
-            if (typeof global.Scene_Base === 'function') {
-                if (global.Scene_Base.prototype.terminate) {
-                    var _origTerminate = global.Scene_Base.prototype.terminate;
-                    global.Scene_Base.prototype.terminate = function() {
-                        _origTerminate.call(this);
-                        if (__native.canvasStats().mb > 32) {
-                            _trimImageCacheLRU(10);
-                            __native.gc();
-                        }
-                    };
+            function _destroyMutableBitmap(bmp) {
+                if (!bmp) return;
+                // Never destroy file-backed/cached Bitmaps (which have bmp._url)
+                if (bmp._url) return;
+                if (bmp.__canvas && bmp.__canvas._id) {
+                    __native.canvasDestroy(bmp.__canvas._id);
+                    bmp.__canvas._id = 0;
                 }
+            }
+
+            function _destroySceneWindows(node) {
+                if (!node) return;
+                // RPG Maker MV Window instances own 3 mutable non-URL bitmaps:
+                // _windowBackSprite.bitmap, _windowFrameSprite.bitmap, and contents
+                if (node._isWindow) {
+                    if (node._windowBackSprite) _destroyMutableBitmap(node._windowBackSprite._bitmap);
+                    if (node._windowFrameSprite) _destroyMutableBitmap(node._windowFrameSprite._bitmap);
+                    _destroyMutableBitmap(node._contents);
+                }
+                var ch = node.children;
+                if (ch && ch.length) {
+                    for (var i = 0; i < ch.length; i++) {
+                        _destroySceneWindows(ch[i]);
+                    }
+                }
+            }
+
+            if (typeof global.Scene_Base === 'function') {
                 // Snappier screen fades (~0.35s total instead of ~1.6s at 30 FPS)
                 global.Scene_Base.prototype.fadeSpeed = function() {
                     return Math.max(6, Math.round(12 / (global._vitaSpeedScale || 1.0)));
                 };
             }
+
+            // Deterministic Scene Teardown:
+            // In vanilla RPG Maker MV, SceneManager.changeScene() calls this._scene.terminate()
+            // BEFORE overwriting this._scene = this._nextScene, and then immediately calls
+            // this._scene.create() without running GC — meaning the old scene's 35-55 MB of
+            // Window and Spriteset canvases are still alive while the new scene allocates!
+            // Here we deterministically destroy outgoing Window canvases, overwrite this._scene,
+            // trim ImageCache, and run __native.gc() BEFORE the new scene's create() runs!
+            SceneManager.changeScene = function() {
+                if (this.isSceneChanging() && !this.isCurrentSceneBusy()) {
+                    if (this._scene) {
+                        this._scene.terminate();
+                        this._scene.detachReservation();
+                        this._previousClass = this._scene.constructor;
+                        _destroySceneWindows(this._scene);
+                    }
+                    this._scene = this._nextScene;
+                    if (this._scene) {
+                        _trimImageCacheLRU(12);
+                        __native.gc();
+                        this._scene.attachReservation();
+                        this._scene.create();
+                        this._nextScene = null;
+                        this._sceneStarted = false;
+                        this.onSceneCreate();
+                    }
+                    if (this._exiting) {
+                        this.terminate();
+                    }
+                }
+            };
             var _origGoto = SceneManager.goto;
             SceneManager.goto = function(sceneClass) {
                 var cs = __native.canvasStats();
@@ -166,8 +214,20 @@
                 _perfFrames++;
                 if (_perfFrames >= 60) {
                     var sname = (this._scene && this._scene.constructor) ? this._scene.constructor.name : '?';
+                    var waitInfo = '';
+                    if (!this._sceneStarted && this._scene && typeof ImageManager !== 'undefined' && ImageManager._imageCache) {
+                        var pending = [];
+                        var items = ImageManager._imageCache._items || {};
+                        for (var ik in items) {
+                            var ib = items[ik] && items[ik].bitmap;
+                            if (ib && !ib.isRequestOnly() && !ib.isReady()) {
+                                pending.push(ik + '(' + ib._loadingState + ')');
+                            }
+                        }
+                        waitInfo = ' [WAITING: started=' + !!this._sceneStarted + ' mapLoaded=' + !!(this._scene._mapLoaded) + ' pendingImgs=' + pending.slice(0, 5).join(',') + ']';
+                    }
                     console.log('Perf (' + sname + '): update=' + (_perfUpdMs / _perfFrames).toFixed(1) +
-                        'ms render=' + (_perfRenMs / _perfFrames).toFixed(1) + 'ms');
+                        'ms render=' + (_perfRenMs / _perfFrames).toFixed(1) + 'ms' + waitInfo);
                     _perfFrames = 0; _perfUpdMs = 0; _perfRenMs = 0;
                 }
                 this.requestUpdate();
@@ -317,11 +377,50 @@
             };
         }
 
-        // LRU cache of the last 6 parsed $dataMap objects (skips disk read + JSON.parse + metadata
-        // extraction when returning to recently visited rooms)
+        // LRU cache of the last 4 parsed $dataMap objects + lazy on-demand map event command lists
         if (typeof DataManager !== 'undefined' && DataManager.loadMapData) {
             var _vitaMapCache = {};
             var _vitaMapOrder = [];
+            var _mapScriptCache = {};
+            var _mapScriptKeys = [];
+            function _attachLazyMapScripts(mapTag, mapObj) {
+                if (!mapObj || !mapObj.events) return;
+                for (var i = 0; i < mapObj.events.length; i++) {
+                    var ev = mapObj.events[i];
+                    if (!ev || !ev._lazy || !ev.pages) continue;
+                    (function(evId, pages) {
+                        for (var p = 0; p < pages.length; p++) {
+                            (function(pageIdx, pageObj) {
+                                if (!pageObj || pageObj.list !== null) return;
+                                Object.defineProperty(pageObj, 'list', {
+                                    enumerable: true,
+                                    configurable: true,
+                                    get: function() {
+                                        var key = mapTag + '/' + evId;
+                                        var lists = _mapScriptCache[key];
+                                        if (!lists) {
+                                            var raw = __native.readText('data/map_scripts/' + key + '.json');
+                                            lists = raw ? JSON.parse(raw) : [];
+                                            _mapScriptCache[key] = lists;
+                                            _mapScriptKeys.push(key);
+                                            if (_mapScriptKeys.length > 96) {
+                                                var oldKey = _mapScriptKeys.shift();
+                                                delete _mapScriptCache[oldKey];
+                                            }
+                                        }
+                                        return lists[pageIdx] || [{ code: 0, indent: 0, parameters: [] }];
+                                    },
+                                    set: function(v) {
+                                        Object.defineProperty(pageObj, 'list', {
+                                            value: v, writable: true, enumerable: true, configurable: true
+                                        });
+                                    }
+                                });
+                            })(p, pages[p]);
+                        }
+                    })(ev.id || i, ev.pages);
+                }
+            }
             var _origLoadMapData = DataManager.loadMapData;
             DataManager.loadMapData = function(mapId) {
                 if (mapId > 0) {
@@ -333,10 +432,12 @@
                         return;
                     }
                     var t0 = __native.now();
-                    var filename = 'Map' + String(mapId).padZero(3) + '.json';
+                    var mapTag = 'Map' + String(mapId).padZero(3);
+                    var filename = mapTag + '.json';
                     var raw = __native.readText('data/' + filename);
                     if (raw) {
                         var obj = JSON.parse(raw);
+                        _attachLazyMapScripts(mapTag, obj);
                         global.$dataMap = obj;
                         DataManager.onLoad(obj);
                         _vitaMapCache[mapId] = obj;
@@ -691,8 +792,104 @@
         }
 
         // Skip expensive software 816x624 Gaussian blur on menu/save background snapshots
-        if (typeof global.Bitmap === 'function' && global.Bitmap.prototype.blur) {
-            global.Bitmap.prototype.blur = function() {};
+        // and eliminate Bitmap _image -> __canvas memory duplication + getImageData/putImageData in adjustTone!
+        if (typeof global.Bitmap === 'function') {
+            Object.defineProperty(global.Bitmap.prototype, 'width', {
+                get: function() {
+                    if (this.isReady()) {
+                        return this._image ? this._image.width : (this.__canvas ? this.__canvas.width : (this._defer ? 0 : 1));
+                    }
+                    return 0;
+                },
+                configurable: true
+            });
+            Object.defineProperty(global.Bitmap.prototype, 'height', {
+                get: function() {
+                    if (this.isReady()) {
+                        return this._image ? this._image.height : (this.__canvas ? this.__canvas.height : (this._defer ? 0 : 1));
+                    }
+                    return 0;
+                },
+                configurable: true
+            });
+            if (global.Bitmap.prototype.blur) {
+                global.Bitmap.prototype.blur = function() {};
+            }
+            if (global.Bitmap.prototype.adjustTone && typeof __native.canvasAdjustTone === 'function') {
+                global.Bitmap.prototype.adjustTone = function(r, g, b) {
+                    if ((r || g || b) && this.width > 0 && this.height > 0) {
+                        var cid = (this.__canvas && this.__canvas._id) || (this._image && this._image._id) || 0;
+                        if (cid > 0) {
+                            __native.canvasAdjustTone(cid, r | 0, g | 0, b | 0);
+                            this._setDirty();
+                        }
+                    }
+                };
+            }
+            // In vanilla rpg_core.js, Bitmap.prototype.blt accesses source._canvas, which forces
+            // source._createCanvas() to allocate a SECOND full-size RGBA8888 Canvas2D copy of source._image!
+            // Passing (source.__canvas || source._image) directly avoids duplicating source images.
+            if (global.Bitmap.prototype.blt) {
+                global.Bitmap.prototype.blt = function(source, sx, sy, sw, sh, dx, dy, dw, dh) {
+                    dw = dw || sw;
+                    dh = dh || sh;
+                    if (sx >= 0 && sy >= 0 && sw > 0 && sh > 0 && dw > 0 && dh > 0 &&
+                        sx + sw <= source.width && sy + sh <= source.height) {
+                        var srcElem = source.__canvas || source._image;
+                        if (srcElem && srcElem._id) {
+                            this._context.globalCompositeOperation = 'source-over';
+                            this._context.drawImage(srcElem, sx, sy, sw, sh, dx, dy, dw, dh);
+                            this._setDirty();
+                        }
+                    }
+                };
+            }
+            if (global.Bitmap.prototype.bltImage) {
+                global.Bitmap.prototype.bltImage = function(source, sx, sy, sw, sh, dx, dy, dw, dh) {
+                    dw = dw || sw;
+                    dh = dh || sh;
+                    if (sx >= 0 && sy >= 0 && sw > 0 && sh > 0 && dw > 0 && dh > 0 &&
+                        sx + sw <= source.width && sy + sh <= source.height) {
+                        var srcElem = source._image || source.__canvas;
+                        if (srcElem && srcElem._id) {
+                            this._context.globalCompositeOperation = 'source-over';
+                            this._context.drawImage(srcElem, sx, sy, sw, sh, dx, dy, dw, dh);
+                            this._setDirty();
+                        }
+                    }
+                };
+            }
+            // If a file-backed Bitmap ever needs a mutable __canvas (e.g. drawn onto),
+            // destroy this._image's native Canvas2D immediately after copying AND set this._image = null
+            // so Bitmap.width/height and blt read from this.__canvas (instead of a destroyed _image._id = 0)!
+            if (global.Bitmap.prototype._createCanvas) {
+                global.Bitmap.prototype._createCanvas = function(width, height) {
+                    this.__canvas = this.__canvas || document.createElement('canvas');
+                    this.__context = this.__canvas.getContext('2d');
+                    this.__canvas.width = Math.max(width || 0, 1);
+                    this.__canvas.height = Math.max(height || 0, 1);
+                    if (this._image) {
+                        var w = Math.max(this._image.width || 0, 1);
+                        var h = Math.max(this._image.height || 0, 1);
+                        this.__canvas.width = w;
+                        this.__canvas.height = h;
+                        if (this.__baseTexture) {
+                            this.__baseTexture.source = this.__canvas;
+                            this.__baseTexture.width = w;
+                            this.__baseTexture.height = h;
+                        } else {
+                            this._createBaseTexture(this.__canvas);
+                        }
+                        if (this._image._id) {
+                            this.__context.drawImage(this._image, 0, 0);
+                            __native.canvasDestroy(this._image._id);
+                            this._image._id = 0;
+                        }
+                        this._image = null;
+                    }
+                    this._setDirty();
+                };
+            }
         }
 
         // Debug shortcut: PS Vita Select (or desktop F5, keyCode 116) opens the Save screen

@@ -146,27 +146,49 @@ void Renderer::evict_textures_if_needed(size_t extra_bytes, int keep_canvas_id) 
 
 SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
     if (!sdl_renderer_ || canvas.width() <= 0 || canvas.height() <= 0) return nullptr;
+    if (canvas.is_empty_transparent()) {
+        release_texture(canvas_id);
+        return nullptr;
+    }
+
+    // If this is a file-backed canvas not yet decoded (or its texture was evicted from VRAM),
+    // ensure its metadata/pixels are loaded when creating or updating the GPU texture.
+    auto it = tex_cache_.find(canvas_id);
+    bool needs_upload = (it == tex_cache_.end() || !it->second.tex || it->second.version != canvas.version());
+    if (needs_upload && !canvas.ensure_pixels_loaded()) {
+        return nullptr;
+    }
+
+    int pw = canvas.phys_width();
+    int ph = canvas.phys_height();
+    if (pw <= 0 || ph <= 0) return nullptr;
+
+    PixelFormat fmt = canvas.format();
+    uint32_t sdl_fmt = SDL_PIXELFORMAT_ABGR8888;
+    if (fmt == PixelFormat::RGB565) sdl_fmt = SDL_PIXELFORMAT_RGB565;
+    else if (fmt == PixelFormat::RGBA4444) sdl_fmt = SDL_PIXELFORMAT_RGBA4444;
+    size_t bpp = static_cast<size_t>(canvas.bytes_per_pixel());
 
     auto& entry = tex_cache_[canvas_id];
-    if (!entry.tex || entry.w != canvas.width() || entry.h != canvas.height()) {
+    if (!entry.tex || entry.w != pw || entry.h != ph || entry.fmt != fmt) {
         if (entry.tex) {
             SDL_DestroyTexture(entry.tex);
             entry.tex = nullptr;
             vram_bytes_ = (vram_bytes_ >= entry.bytes) ? (vram_bytes_ - entry.bytes) : 0;
             entry.bytes = 0;
         }
-        size_t needed = static_cast<size_t>(canvas.width()) * static_cast<size_t>(canvas.height()) * 4;
+        size_t needed = static_cast<size_t>(pw) * static_cast<size_t>(ph) * bpp;
         evict_textures_if_needed(needed, canvas_id);
 
         if (tex_cache_.size() <= 5) {
-            platform::log_info("sync_texture: CreateTexture id=%d (%dx%d)", canvas_id, canvas.width(), canvas.height());
+            platform::log_info("sync_texture: CreateTexture id=%d (%dx%d bpp=%u)", canvas_id, pw, ph, static_cast<unsigned>(bpp));
         }
-        SDL_Texture* tex = SDL_CreateTexture(sdl_renderer_, SDL_PIXELFORMAT_ABGR8888,
-                                             SDL_TEXTUREACCESS_STREAMING, canvas.width(), canvas.height());
+        SDL_Texture* tex = SDL_CreateTexture(sdl_renderer_, sdl_fmt,
+                                             SDL_TEXTUREACCESS_STREAMING, pw, ph);
         // If VRAM is fragmented/full, evict older cached textures and retry
         while (!tex && evict_oldest_texture(canvas_id)) {
-            tex = SDL_CreateTexture(sdl_renderer_, SDL_PIXELFORMAT_ABGR8888,
-                                    SDL_TEXTUREACCESS_STREAMING, canvas.width(), canvas.height());
+            tex = SDL_CreateTexture(sdl_renderer_, sdl_fmt,
+                                    SDL_TEXTUREACCESS_STREAMING, pw, ph);
         }
         auto& cur = tex_cache_[canvas_id];
         if (!tex) {
@@ -174,7 +196,7 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
             if (frame_num_ > last_oom_frame + 60) {
                 last_oom_frame = frame_num_;
                 platform::log_error("SDL_CreateTexture(%dx%d) failed (vram=%.1f MB, cached=%u): %s",
-                                    canvas.width(), canvas.height(),
+                                    pw, ph,
                                     vram_bytes_ / (1024.0 * 1024.0),
                                     static_cast<unsigned>(tex_cache_.size()),
                                     SDL_GetError() ? SDL_GetError() : "unknown");
@@ -182,8 +204,9 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
             return nullptr;
         }
         cur.tex = tex;
-        cur.w = canvas.width();
-        cur.h = canvas.height();
+        cur.w = pw;
+        cur.h = ph;
+        cur.fmt = fmt;
         cur.bytes = needed;
         cur.version = 0;
         vram_bytes_ += cur.bytes;
@@ -191,17 +214,23 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
 
     auto& cur = tex_cache_[canvas_id];
     if (cur.version != canvas.version()) {
-        int pitch = canvas.width() * 4;
+        int pitch = pw * static_cast<int>(bpp);
         int dx = 0, dy = 0, dw = 0, dh = 0;
         bool has_dirty = canvas.consume_dirty_rect(dx, dy, dw, dh);
-        if (cur.version == 0 || !has_dirty || (dw == canvas.width() && dh == canvas.height())) {
+        if (cur.version == 0 || canvas.is_half_res() || !has_dirty || (dw == canvas.width() && dh == canvas.height())) {
             SDL_UpdateTexture(cur.tex, nullptr, canvas.pixels(), pitch);
         } else {
             SDL_Rect r{dx, dy, dw, dh};
-            const uint8_t* ptr = canvas.pixels() + (static_cast<size_t>(dy) * canvas.width() + dx) * 4;
+            const uint8_t* ptr = canvas.pixels() + (static_cast<size_t>(dy) * pw + dx) * bpp;
             SDL_UpdateTexture(cur.tex, &r, ptr, pitch);
         }
         cur.version = canvas.version();
+        // Deterministic CPU RAM eviction: once a file-backed texture is uploaded to GPU VRAM,
+        // drop its duplicate CPU pixel buffer immediately! If ever evicted from VRAM or read by
+        // software drawImage/getImageData later, Canvas2D::ensure_pixels_loaded() reloads it from game.pak.
+        if (canvas.is_file_backed()) {
+            canvas.unload_cpu_pixels();
+        }
     }
     cur.last_used_frame = frame_num_;
     return cur.tex;
@@ -236,6 +265,7 @@ void Renderer::draw_canvas(int canvas_id, const Canvas2D& canvas,
     uint8_t a8 = static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, alpha)) * 255.0f + 0.5f);
 
     if (headless_) {
+        if (canvas.is_empty_transparent() || !canvas.ensure_pixels_loaded()) return;
         // Software blit into headless framebuffer (axis-aligned fast path)
         float abs_dw = std::abs(dw);
         float abs_dh = std::abs(dh);
@@ -246,19 +276,37 @@ void Renderer::draw_canvas(int canvas_id, const Canvas2D& canvas,
         int x1 = std::min(logical_w_, static_cast<int>(std::ceil(x_start + abs_dw)));
         int y1 = std::min(logical_h_, static_cast<int>(std::ceil(y_start + abs_dh)));
         const uint8_t* spix = canvas.pixels();
-        int cw = canvas.width(), ch = canvas.height();
+        int cw = canvas.phys_width(), ch = canvas.phys_height();
+        PixelFormat fmt = canvas.format();
+        float hscale = canvas.is_half_res() ? 0.5f : 1.0f;
         for (int py = y0; py < y1; ++py) {
-            int src_y = static_cast<int>(sy + ((py - y_start) / abs_dh) * sh);
+            int src_y = static_cast<int>((sy + ((py - y_start) / abs_dh) * sh) * hscale);
             if (src_y < 0 || src_y >= ch) continue;
             for (int px = x0; px < x1; ++px) {
-                int src_x = static_cast<int>(sx + ((px - x_start) / abs_dw) * sw);
+                int src_x = static_cast<int>((sx + ((px - x_start) / abs_dw) * sw) * hscale);
                 if (src_x < 0 || src_x >= cw) continue;
-                const uint8_t* sp = &spix[(static_cast<size_t>(src_y) * cw + src_x) * 4];
-                float sa = (sp[3] / 255.0f) * (a8 / 255.0f);
+                uint8_t r8 = 0, g8 = 0, b8 = 0, a_px = 255;
+                size_t idx = static_cast<size_t>(src_y) * cw + src_x;
+                if (fmt == PixelFormat::RGBA8888) {
+                    const uint8_t* sp = &spix[idx * 4];
+                    r8 = sp[0]; g8 = sp[1]; b8 = sp[2]; a_px = sp[3];
+                } else if (fmt == PixelFormat::RGB565) {
+                    uint16_t v = 0; std::memcpy(&v, &spix[idx * 2], 2);
+                    r8 = static_cast<uint8_t>(((v >> 11) & 0x1F) << 3);
+                    g8 = static_cast<uint8_t>(((v >> 5) & 0x3F) << 2);
+                    b8 = static_cast<uint8_t>((v & 0x1F) << 3);
+                } else {
+                    uint16_t v = 0; std::memcpy(&v, &spix[idx * 2], 2);
+                    r8 = static_cast<uint8_t>(((v >> 12) & 0x0F) * 17);
+                    g8 = static_cast<uint8_t>(((v >> 8) & 0x0F) * 17);
+                    b8 = static_cast<uint8_t>(((v >> 4) & 0x0F) * 17);
+                    a_px = static_cast<uint8_t>((v & 0x0F) * 17);
+                }
+                float sa = (a_px / 255.0f) * (a8 / 255.0f);
                 if (sa <= 0.0f) continue;
-                uint8_t sr = static_cast<uint8_t>((sp[0] * tr) / 255);
-                uint8_t sg = static_cast<uint8_t>((sp[1] * tg) / 255);
-                uint8_t sb = static_cast<uint8_t>((sp[2] * tb) / 255);
+                uint8_t sr = static_cast<uint8_t>((r8 * tr) / 255);
+                uint8_t sg = static_cast<uint8_t>((g8 * tg) / 255);
+                uint8_t sb = static_cast<uint8_t>((b8 * tb) / 255);
                 uint8_t* dp = &fb_[(static_cast<size_t>(py) * logical_w_ + px) * 4];
                 if (blend_mode == 1) { // ADD
                     dp[0] = static_cast<uint8_t>(std::min(255, static_cast<int>(dp[0] + sr * sa)));
@@ -277,6 +325,7 @@ void Renderer::draw_canvas(int canvas_id, const Canvas2D& canvas,
         return;
     }
 
+    if (canvas.is_empty_transparent()) return;
     SDL_Texture* tex = sync_texture(canvas_id, canvas);
     if (!tex) return;
 
@@ -287,11 +336,12 @@ void Renderer::draw_canvas(int canvas_id, const Canvas2D& canvas,
     SDL_SetTextureAlphaMod(tex, a8);
     SDL_SetTextureColorMod(tex, tr, tg, tb);
 
+    float uv_scale = canvas.is_half_res() ? 0.5f : 1.0f;
     SDL_Rect src_rect{
-        static_cast<int>(std::floor(sx)),
-        static_cast<int>(std::floor(sy)),
-        static_cast<int>(std::ceil(sw)),
-        static_cast<int>(std::ceil(sh))
+        static_cast<int>(std::floor(sx * uv_scale)),
+        static_cast<int>(std::floor(sy * uv_scale)),
+        std::max(1, static_cast<int>(std::ceil(sw * uv_scale))),
+        std::max(1, static_cast<int>(std::ceil(sh * uv_scale)))
     };
 
     SDL_RendererFlip flip = SDL_FLIP_NONE;

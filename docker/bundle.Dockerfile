@@ -2,7 +2,7 @@
 # pre-decoding hot textures to LZ4 .fhtex, and packing game.pak
 FROM python:3.12-slim
 
-RUN pip install --no-cache-dir pillow lz4
+RUN pip install --no-cache-dir pillow lz4 numpy
 
 WORKDIR /work
 COPY tools/bundle.py /app/bundle.py

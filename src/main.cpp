@@ -16,33 +16,39 @@
 #include <cstdint>
 #include <mutex>
 // Vita default main thread stack is only 256 KB.
-// Reserve 4 MB stack and 136 MB newlib heap (Hermes GC gets its own dedicated 68 MB sceKernelAllocMemBlock pool,
-// leaving ~50+ MB LPDDR2 + 128 MB CDRAM for GXM/SDL2/system).
-int _newlib_heap_size_user = 136 * 1024 * 1024;
+// Reserve 4 MB stack and 120 MB newlib heap (Hermes GC gets its own dedicated 48 MB sceKernelAllocMemBlock pool
+// allocated at the very start of main() before vitaGL/GXM initializes).
+int _newlib_heap_size_user = 120 * 1024 * 1024;
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 
-// Dedicated 64 MB OS memblock pool for 4 MB-aligned Hermes HadesGC segments via --wrap=memalign/--wrap=free.
+// Dedicated 48 MB OS memblock pool for 4 MB-aligned Hermes HadesGC segments via --wrap=memalign/--wrap=free.
 // Completely isolated from newlib dlmalloc so Canvas2D allocations can NEVER fragment Hermes GC segments!
 namespace {
 constexpr size_t kHermesSegSize = 4 * 1024 * 1024;
-constexpr size_t kHermesNumSegs = 16; // 64 MB usable
-constexpr size_t kHermesPoolBytes = (kHermesNumSegs + 1) * kHermesSegSize;
+constexpr size_t kHermesMaxSegs = 12; // 48 MB usable (matches GCConfig::withMaxHeapSize(48 MB))
 
 std::mutex g_hermes_pool_mu;
 uintptr_t g_hermes_pool_base = 0;
-bool g_hermes_slot_used[kHermesNumSegs] = {};
+size_t g_hermes_num_segs = 0;
+bool g_hermes_slot_used[kHermesMaxSegs] = {};
 
 void ensure_hermes_pool() {
     if (g_hermes_pool_base != 0) return;
-    SceUID uid = sceKernelAllocMemBlock("HermesHeap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, kHermesPoolBytes, nullptr);
-    if (uid < 0) return;
-    void* raw = nullptr;
-    if (sceKernelGetMemBlockBase(uid, &raw) < 0 || !raw) {
-        sceKernelFreeMemBlock(uid);
-        return;
+    const size_t try_segs[] = { 12, 10, 8 };
+    for (size_t n : try_segs) {
+        size_t pool_bytes = (n + 1) * kHermesSegSize;
+        SceUID uid = sceKernelAllocMemBlock("HermesHeap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, pool_bytes, nullptr);
+        if (uid < 0) continue;
+        void* raw = nullptr;
+        if (sceKernelGetMemBlockBase(uid, &raw) < 0 || !raw) {
+            sceKernelFreeMemBlock(uid);
+            continue;
+        }
+        uintptr_t addr = reinterpret_cast<uintptr_t>(raw);
+        g_hermes_pool_base = (addr + kHermesSegSize - 1) & ~(kHermesSegSize - 1);
+        g_hermes_num_segs = n;
+        break;
     }
-    uintptr_t addr = reinterpret_cast<uintptr_t>(raw);
-    g_hermes_pool_base = (addr + kHermesSegSize - 1) & ~(kHermesSegSize - 1);
 }
 } // namespace
 
@@ -51,11 +57,11 @@ void* __real_memalign(size_t alignment, size_t size);
 void __real_free(void* ptr);
 
 void* __wrap_memalign(size_t alignment, size_t size) {
-    if (size == kHermesSegSize && alignment == kHermesSegSize) {
+    if (size == kHermesSegSize && alignment <= kHermesSegSize) {
         std::lock_guard<std::mutex> lock(g_hermes_pool_mu);
         ensure_hermes_pool();
         if (g_hermes_pool_base) {
-            for (size_t i = 0; i < kHermesNumSegs; ++i) {
+            for (size_t i = 0; i < g_hermes_num_segs; ++i) {
                 if (!g_hermes_slot_used[i]) {
                     g_hermes_slot_used[i] = true;
                     return reinterpret_cast<void*>(g_hermes_pool_base + i * kHermesSegSize);
@@ -70,7 +76,7 @@ void __wrap_free(void* ptr) {
     uintptr_t base = g_hermes_pool_base;
     if (base && ptr) {
         uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
-        if (addr >= base && addr < base + kHermesNumSegs * kHermesSegSize) {
+        if (addr >= base && addr < base + g_hermes_num_segs * kHermesSegSize) {
             std::lock_guard<std::mutex> lock(g_hermes_pool_mu);
             g_hermes_slot_used[(addr - base) / kHermesSegSize] = false;
             return;
@@ -154,6 +160,13 @@ int main(int argc, char** argv) {
     }
 
     platform::init(game_dir_override, pak_override);
+#ifdef PLATFORM_VITA
+    // Reserve Hermes GC segment pool BEFORE vitaGL / SDL2 allocates user RAM memblocks
+    ensure_hermes_pool();
+    platform::log_info("HermesHeap pool: %u MB at 0x%08x",
+                       static_cast<unsigned>((g_hermes_num_segs * kHermesSegSize) / (1024 * 1024)),
+                       static_cast<unsigned>(g_hermes_pool_base));
+#endif
     platform::log_info("Fear & Hunger Static Hermes AOT Runtime starting (game_dir=%s)", platform::game_dir().c_str());
 
     if (!headless) {

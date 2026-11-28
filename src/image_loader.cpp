@@ -80,6 +80,7 @@ void ImageLoader::worker_loop() {
         double t0 = platform::now_ms();
         auto canvas = std::make_unique<Canvas2D>(0, 0);
         if (!canvas->load_from_image_file(job.full_path)) {
+            platform::log_error("ImageLoader: failed to load %s (full=%s)", job.rel_path.c_str(), job.full_path.c_str());
             canvas.reset();
         }
         double dt = platform::now_ms() - t0;
