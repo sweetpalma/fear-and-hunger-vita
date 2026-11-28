@@ -42,6 +42,7 @@ int sdl_key_to_dom_keycode(SDL_Keycode sym) {
         case SDLK_d: return 68;
         case SDLK_q: return 81;
         case SDLK_e: return 69;
+        case SDLK_F5: return 116; // Debug quick-save screen
         default: return 0;
     }
 }
@@ -54,6 +55,7 @@ int controller_btn_to_dom_keycode(uint8_t btn) {
         case SDL_CONTROLLER_BUTTON_X: return 16;            // Square -> Shift (Dash)
         case SDL_CONTROLLER_BUTTON_Y: return 27;            // Triangle -> Esc (Menu)
         case SDL_CONTROLLER_BUTTON_START: return 27;        // Start -> Menu
+        case SDL_CONTROLLER_BUTTON_BACK: return 116;        // Select -> Debug Save screen
         case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return 33; // L -> PageUp
         case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return 34;// R -> PageDown
         case SDL_CONTROLLER_BUTTON_DPAD_UP: return 38;
@@ -186,6 +188,7 @@ int main(int argc, char** argv) {
         { SCE_CTRL_SQUARE,   16 }, // Shift (Dash)
         { SCE_CTRL_TRIANGLE, 27 }, // Esc (Menu)
         { SCE_CTRL_START,    27 }, // Esc (Menu)
+        { SCE_CTRL_SELECT,  116 }, // Debug Save screen
         { SCE_CTRL_LTRIGGER, 33 }, // PageUp
         { SCE_CTRL_RTRIGGER, 34 }, // PageDown
         { SCE_CTRL_UP,       38 },

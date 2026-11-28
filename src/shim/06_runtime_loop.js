@@ -179,10 +179,17 @@
         // --- Eliminate 73ms/frame Game_Map.refresh() storm on dense maps (Map001: 328 events) ---
         // 1) Skip onChange/requestRefresh when a switch/variable is written with the SAME value.
         // 2) Track which switchIds/variableIds changed and only refresh dependent events!
+        // NOTE: Keep dependency caches in closure vars (NOT on $gameMap) so JsonEx.stringify($gameMap)
+        // never serializes them when saving (which previously caused Hermes GCBase::oom!).
         if (typeof global.Game_Switches === 'function' && typeof global.Game_Variables === 'function' && typeof global.Game_Map === 'function') {
             var _dirtySwitches = [];
             var _dirtyVars = [];
             var _forceFullRefresh = true;
+            var _vitaMapRef = null;
+            var _vitaEventsList = null;
+            var _vitaSwDeps = null;
+            var _vitaVarDeps = null;
+            var _vitaCeSwDeps = null;
 
             global.Game_Switches.prototype.setValue = function(switchId, value) {
                 if (switchId > 0 && switchId < $dataSystem.switches.length) {
@@ -254,20 +261,21 @@
                         ceSwDeps[ceData.switchId].push(ce);
                     }
                 }
-                this._vitaEventsList = list;
-                this._vitaSwDeps = swDeps;
-                this._vitaVarDeps = varDeps;
-                this._vitaCeSwDeps = ceSwDeps;
+                _vitaMapRef = this;
+                _vitaEventsList = list;
+                _vitaSwDeps = swDeps;
+                _vitaVarDeps = varDeps;
+                _vitaCeSwDeps = ceSwDeps;
             };
 
             global.Game_Map.prototype.events = function() {
-                if (this._vitaEventsList) return this._vitaEventsList;
+                if (this === _vitaMapRef && _vitaEventsList) return _vitaEventsList;
                 return this._events.filter(function(event) { return !!event; });
             };
 
             var _origMapRefresh = global.Game_Map.prototype.refresh;
             global.Game_Map.prototype.refresh = function() {
-                if (_forceFullRefresh || !this._vitaSwDeps) {
+                if (_forceFullRefresh || this !== _vitaMapRef || !_vitaSwDeps) {
                     _forceFullRefresh = false;
                     _dirtySwitches.length = 0;
                     _dirtyVars.length = 0;
@@ -276,18 +284,18 @@
                 var refreshedAny = false;
                 for (var i = 0; i < _dirtySwitches.length; i++) {
                     var sid = _dirtySwitches[i];
-                    var evs = this._vitaSwDeps[sid];
+                    var evs = _vitaSwDeps[sid];
                     if (evs) {
                         for (var k = 0; k < evs.length; k++) { evs[k].refresh(); refreshedAny = true; }
                     }
-                    var ces = this._vitaCeSwDeps[sid];
+                    var ces = _vitaCeSwDeps[sid];
                     if (ces) {
                         for (var m = 0; m < ces.length; m++) ces[m].refresh();
                     }
                 }
                 for (var j = 0; j < _dirtyVars.length; j++) {
                     var vid = _dirtyVars[j];
-                    var vevs = this._vitaVarDeps[vid];
+                    var vevs = _vitaVarDeps[vid];
                     if (vevs) {
                         for (var n = 0; n < vevs.length; n++) { vevs[n].refresh(); refreshedAny = true; }
                     }
@@ -534,6 +542,83 @@
                 if (this._upperCanvas) _origClearUpper.call(this);
             };
         }
+        // Cache DataManager.loadGlobalInfo() so opening Scene_Save / Scene_Load doesn't run
+        // ~1,600 ux0: stat() syscalls + 80x LZString decompressions across the 20 save slots!
+        if (typeof DataManager !== 'undefined') {
+            var _vitaGlobalInfoCache = undefined;
+            var _origLoadGlobalInfo = DataManager.loadGlobalInfo;
+            var _origSaveGlobalInfo = DataManager.saveGlobalInfo;
+            DataManager.loadGlobalInfo = function() {
+                if (_vitaGlobalInfoCache !== undefined) return _vitaGlobalInfoCache;
+                _vitaGlobalInfoCache = _origLoadGlobalInfo.call(this);
+                return _vitaGlobalInfoCache;
+            };
+            DataManager.saveGlobalInfo = function(info) {
+                _vitaGlobalInfoCache = info;
+                return _origSaveGlobalInfo.call(this, info);
+            };
+            if (typeof StorageManager !== 'undefined') {
+                // Write plain UTF-8 JSON for local saves instead of LZString.compressToBase64():
+                // LZString.compress() inserts ~100,000+ dynamic keys into a plain {} object,
+                // exhausting Hermes's HiddenClass/SymbolID table (GCBase::oom) on Vita!
+                // On load, transparently support both plain JSON and legacy LZString .rpgsave files.
+                StorageManager.saveToLocalFile = function(savefileId, json) {
+                    var fs = require('fs');
+                    var dirPath = this.localFileDirectoryPath();
+                    var filePath = this.localFilePath(savefileId);
+                    if (!fs.existsSync(dirPath)) {
+                        fs.mkdirSync(dirPath);
+                    }
+                    fs.writeFileSync(filePath, json);
+                };
+                StorageManager.loadFromLocalFile = function(savefileId) {
+                    var fs = require('fs');
+                    var filePath = this.localFilePath(savefileId);
+                    if (!fs.existsSync(filePath)) return null;
+                    var data = fs.readFileSync(filePath, { encoding: 'utf8' });
+                    if (!data) return null;
+                    var c0 = data.charAt(0);
+                    if (c0 === '{' || c0 === '[') return data;
+                    return LZString.decompressFromBase64(data);
+                };
+                StorageManager.loadFromLocalBackupFile = function(savefileId) {
+                    var fs = require('fs');
+                    var filePath = this.localFilePath(savefileId) + '.bak';
+                    if (!fs.existsSync(filePath)) return null;
+                    var data = fs.readFileSync(filePath, { encoding: 'utf8' });
+                    if (!data) return null;
+                    var c0 = data.charAt(0);
+                    if (c0 === '{' || c0 === '[') return data;
+                    return LZString.decompressFromBase64(data);
+                };
+                if (StorageManager.remove) {
+                    var _origSmRemove = StorageManager.remove;
+                    StorageManager.remove = function(savefileId) {
+                        _vitaGlobalInfoCache = undefined;
+                        return _origSmRemove.call(this, savefileId);
+                    };
+                }
+            }
+        }
+
+        // Skip expensive software 816x624 Gaussian blur on menu/save background snapshots
+        if (typeof global.Bitmap === 'function' && global.Bitmap.prototype.blur) {
+            global.Bitmap.prototype.blur = function() {};
+        }
+
+        // Debug shortcut: PS Vita Select (or desktop F5, keyCode 116) opens the Save screen
+        global.addEventListener('keydown', function(ev) {
+            if (ev && ev.keyCode === 116 && typeof SceneManager !== 'undefined' && typeof Scene_Save === 'function') {
+                var sc = SceneManager._scene;
+                if (sc && ((typeof Scene_Map === 'function' && sc instanceof Scene_Map) ||
+                           (typeof Scene_MenuBase === 'function' && sc instanceof Scene_MenuBase)) &&
+                    !(sc instanceof Scene_Save) &&
+                    !(typeof Scene_Load === 'function' && sc instanceof Scene_Load)) {
+                    SceneManager.push(Scene_Save);
+                }
+            }
+        });
+
         if (typeof global.onload === 'function') {
             global.onload();
         }
