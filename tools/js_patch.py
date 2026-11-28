@@ -1,10 +1,12 @@
-"""Explicit lexical eval() -> new Function().call() patches for Static Hermes.
+"""Explicit lexical eval() -> cached __fhFn().call() patches for Static Hermes.
 
 Hermes treats all eval() calls as indirect (global-scope) by design. These
 build-time rewrites preserve exact lexical variable access for RPG Maker MV's
 rpg_objects.js and the 12 Yanfly/Olivia/HIME plugins that evaluate formulas
-referencing local variables.
+referencing local variables, while memoizing compiled Functions via __fhFn().
 """
+
+import re
 
 DISABLED_PLUGINS = {
     "Archeia_Steamworks",
@@ -263,11 +265,62 @@ PLUGIN_EVAL_PATCHES = {
 }
 
 
+_PARAM_IDENT_RE = re.compile(r"^'([A-Za-z_$][A-Za-z0-9_$]*)'\s*,\s*")
+
+
+def _cache_new_function(expr: str) -> str:
+    """Rewrite `(new Function('p1', 'p2', body))` -> `__fhFn('p1,p2', body)`."""
+    needle = "(new Function("
+    out = []
+    pos = 0
+    while True:
+        idx = expr.find(needle, pos)
+        if idx == -1:
+            out.append(expr[pos:])
+            break
+        out.append(expr[pos:idx])
+        # Find the matching `))` that closes `(new Function(...))`
+        start_args = idx + len(needle)
+        depth = 2
+        i = start_args
+        in_str = None
+        while i < len(expr) and depth > 0:
+            ch = expr[i]
+            if in_str:
+                if ch == "\\" and i + 1 < len(expr):
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            else:
+                if ch in ("'", '"'):
+                    in_str = ch
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+            i += 1
+        # args_str is everything inside `new Function(...)`
+        args_str = expr[start_args : i - 2]
+        params = []
+        rest = args_str
+        while True:
+            m = _PARAM_IDENT_RE.match(rest)
+            if not m:
+                break
+            params.append(m.group(1))
+            rest = rest[m.end() :]
+        params_key = ",".join(params)
+        out.append(f"__fhFn('{params_key}', {rest})")
+        pos = i
+    return "".join(out)
+
+
 def apply_patches(rel: str, code: str) -> str:
     if rel == "js/rpg_objects.js":
         for old, new in RPG_OBJECTS_PATCHES:
             if old in code:
-                code = code.replace(old, new, 1)
+                code = code.replace(old, _cache_new_function(new), 1)
         return code
 
     patches = PLUGIN_EVAL_PATCHES.get(rel)
@@ -277,5 +330,5 @@ def apply_patches(rel: str, code: str) -> str:
     code = code.replace("\r\n", "\n")
     for old, new in patches:
         if old in code:
-            code = code.replace(old, new)
+            code = code.replace(old, _cache_new_function(new))
     return code

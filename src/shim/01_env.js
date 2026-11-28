@@ -4,6 +4,23 @@
     global.innerHeight = 624;
     global.devicePixelRatio = 1;
 
+    // --- Compiled Function Cache (avoids re-parsing/compiling event scripts & formulas every frame) ---
+    var _fhFnCache = Object.create(null);
+    var _fhFnCount = 0;
+    global.__fhFn = function(paramsKey, body) {
+        var key = paramsKey + '\0' + body;
+        var fn = _fhFnCache[key];
+        if (fn) return fn;
+        if (_fhFnCount >= 2048) {
+            _fhFnCache = Object.create(null);
+            _fhFnCount = 0;
+        }
+        fn = paramsKey ? new Function(paramsKey, body) : new Function(body);
+        _fhFnCache[key] = fn;
+        _fhFnCount++;
+        return fn;
+    };
+
 
     // --- Console ---
     global.console = {
