@@ -942,6 +942,36 @@
             }
         });
 
+        // --- GPU-scaled Window._refreshBack (0 bytes mutable Canvas2D RAM, ~0.1ms vs 700-3300ms!) ---
+        if (typeof global.Window === 'function' && global.Window.prototype._refreshBack) {
+            global.Window.prototype._refreshBack = function() {
+                var m = this._margin;
+                var w = this._width - m * 2;
+                var h = this._height - m * 2;
+                var sp = this._windowBackSprite;
+                if (!sp) return;
+                if (w > 0 && h > 0 && this._windowskin) {
+                    sp.bitmap = this._windowskin;
+                    sp.setFrame(0, 0, 96, 96);
+                    sp.move(m, m);
+                    sp.scale.x = w / 96;
+                    sp.scale.y = h / 96;
+                    var tone = this._colorTone;
+                    if (tone && (tone[0] || tone[1] || tone[2])) {
+                        var tr = Math.max(0, Math.min(255, 255 + tone[0]));
+                        var tg = Math.max(0, Math.min(255, 255 + tone[1]));
+                        var tb = Math.max(0, Math.min(255, 255 + tone[2]));
+                        sp.tint = (tr << 16) | (tg << 8) | tb;
+                    } else {
+                        sp.tint = 0xFFFFFF;
+                    }
+                    sp.visible = true;
+                } else {
+                    sp.visible = false;
+                }
+            };
+        }
+
         // --- Scene Transition Sub-Profiler (Window back/frame, drawText, blt, waitToStart) ---
         if (typeof global.Window === 'function') {
             if (global.Window.prototype._refreshBack) {
