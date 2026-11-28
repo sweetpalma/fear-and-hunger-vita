@@ -32,28 +32,64 @@ static FILE* g_pak_file = nullptr;
 #ifdef PLATFORM_VITA
 static SceUID g_pak_fd = -1;
 #endif
+static bool g_pak_mounted = false;
 static FILE* g_log_file = nullptr;
 static std::mutex g_pak_mu;
 static std::unordered_map<std::string, PakEntry> g_pak_index;
 
 static bool mount_pak(const std::string& pak_path) {
     double t0 = now_ms();
-    FILE* f = std::fopen(pak_path.c_str(), "rb");
-    if (!f) return false;
-
-    char magic[8] = {};
+    char hdr[24] = {};
     uint32_t count = 0;
     uint32_t reserved = 0;
     uint64_t toc_offset = 0;
+    uint64_t file_size = 0;
+    std::vector<uint8_t> toc_buf;
+    double t_read0 = 0.0, t_read1 = 0.0;
 
-    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "FHPAK001", 8) != 0 ||
-        std::fread(&count, 4, 1, f) != 1 ||
-        std::fread(&reserved, 4, 1, f) != 1 ||
-        std::fread(&toc_offset, 8, 1, f) != 1) {
+#ifdef PLATFORM_VITA
+    // Use direct sceIoOpen/sceIoPread from the start (bypasses newlib's 1 KB stdio buffer)
+    SceUID fd = sceIoOpen(pak_path.c_str(), SCE_O_RDONLY, 0);
+    if (fd < 0) return false;
+
+    if (sceIoPread(fd, hdr, 24, 0) != 24 || std::memcmp(hdr, "FHPAK001", 8) != 0) {
+        sceIoClose(fd);
+        log_error("Invalid FHPAK header in %s", pak_path.c_str());
+        return false;
+    }
+    std::memcpy(&count, hdr + 8, 4);
+    std::memcpy(&reserved, hdr + 12, 4);
+    std::memcpy(&toc_offset, hdr + 16, 8);
+    (void)reserved;
+
+    SceOff end_off = sceIoLseek(fd, 0, SCE_SEEK_END);
+    if (end_off < 0 || static_cast<uint64_t>(end_off) < toc_offset) {
+        sceIoClose(fd);
+        return false;
+    }
+    file_size = static_cast<uint64_t>(end_off);
+    size_t toc_bytes = static_cast<size_t>(file_size - toc_offset);
+
+    t_read0 = now_ms();
+    toc_buf.resize(toc_bytes);
+    if (toc_bytes > 0 && sceIoPread(fd, toc_buf.data(), static_cast<SceSize>(toc_bytes), static_cast<SceOff>(toc_offset)) != static_cast<int>(toc_bytes)) {
+        sceIoClose(fd);
+        return false;
+    }
+    t_read1 = now_ms();
+#else
+    FILE* f = std::fopen(pak_path.c_str(), "rb");
+    if (!f) return false;
+
+    if (std::fread(hdr, 1, 24, f) != 24 || std::memcmp(hdr, "FHPAK001", 8) != 0) {
         std::fclose(f);
         log_error("Invalid FHPAK header in %s", pak_path.c_str());
         return false;
     }
+    std::memcpy(&count, hdr + 8, 4);
+    std::memcpy(&reserved, hdr + 12, 4);
+    std::memcpy(&toc_offset, hdr + 16, 8);
+    (void)reserved;
 
     if (fseeko(f, 0, SEEK_END) != 0) {
         std::fclose(f);
@@ -64,31 +100,46 @@ static bool mount_pak(const std::string& pak_path) {
         std::fclose(f);
         return false;
     }
-    size_t toc_bytes = static_cast<size_t>(static_cast<uint64_t>(file_end) - toc_offset);
+    file_size = static_cast<uint64_t>(file_end);
+    size_t toc_bytes = static_cast<size_t>(file_size - toc_offset);
     if (fseeko(f, static_cast<off_t>(toc_offset), SEEK_SET) != 0) {
         std::fclose(f);
         return false;
     }
 
-    // Read the entire TOC in a single syscall instead of ~13,000 tiny freads
-    double t_read0 = now_ms();
-    std::vector<uint8_t> toc_buf(toc_bytes);
+    t_read0 = now_ms();
+    toc_buf.resize(toc_bytes);
     if (toc_bytes > 0 && std::fread(toc_buf.data(), 1, toc_bytes, f) != toc_bytes) {
         std::fclose(f);
         return false;
     }
-    double t_read1 = now_ms();
+    t_read1 = now_ms();
+#endif
 
     g_pak_index.clear();
     g_pak_index.reserve(count);
     size_t pos = 0;
     uint32_t fhtex_count = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        if (pos + 2 > toc_bytes) { std::fclose(f); return false; }
+        if (pos + 2 > toc_bytes) {
+#ifdef PLATFORM_VITA
+            sceIoClose(fd);
+#else
+            std::fclose(f);
+#endif
+            return false;
+        }
         uint16_t plen = 0;
         std::memcpy(&plen, toc_buf.data() + pos, 2);
         pos += 2;
-        if (pos + plen + 16 > toc_bytes) { std::fclose(f); return false; }
+        if (pos + plen + 16 > toc_bytes) {
+#ifdef PLATFORM_VITA
+            sceIoClose(fd);
+#else
+            std::fclose(f);
+#endif
+            return false;
+        }
         std::string rel(reinterpret_cast<const char*>(toc_buf.data() + pos), plen);
         pos += plen;
         PakEntry e{};
@@ -102,12 +153,12 @@ static bool mount_pak(const std::string& pak_path) {
     }
     double t_idx1 = now_ms();
 
-    g_pak_file = f;
 #ifdef PLATFORM_VITA
-    // Bypass newlib stdio's tiny 1 KB BUFSIZ with direct unbuffered sceIoPread for 10x faster PAK reads
-    std::setvbuf(g_pak_file, nullptr, _IONBF, 0);
-    g_pak_fd = sceIoOpen(pak_path.c_str(), SCE_O_RDONLY, 0);
+    g_pak_fd = fd;
+#else
+    g_pak_file = f;
 #endif
+    g_pak_mounted = true;
     double t_end = now_ms();
     log_info("Mounted %s (%u files indexed, %u .fhtex) [BootProf: total=%.1fms toc_read=%.1fms(%uKB) toc_index=%.1fms]",
              pak_path.c_str(), count, fhtex_count,
@@ -136,6 +187,7 @@ void shutdown() {
         std::fclose(g_pak_file);
         g_pak_file = nullptr;
     }
+    g_pak_mounted = false;
     g_pak_index.clear();
     if (g_log_file) {
         std::fclose(g_log_file);
@@ -242,7 +294,7 @@ std::string resolve_game_path(const std::string& rel_path) {
 }
 
 bool file_exists(const std::string& full_path) {
-    if (g_pak_file) {
+    if (g_pak_mounted) {
         std::string key = to_pak_key(full_path);
         if (!key.empty()) {
             if (g_pak_index.find(key) != g_pak_index.end()) return true;
@@ -258,7 +310,7 @@ bool file_exists(const std::string& full_path) {
 }
 
 bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
-    if (g_pak_file) {
+    if (g_pak_mounted) {
         std::string key = to_pak_key(full_path);
         if (!key.empty()) {
             auto it = g_pak_index.find(key);
@@ -301,6 +353,35 @@ bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
 }
 
 bool read_file_text(const std::string& full_path, std::string& out) {
+    if (g_pak_mounted) {
+        std::string key = to_pak_key(full_path);
+        if (!key.empty()) {
+            auto it = g_pak_index.find(key);
+            if (it != g_pak_index.end()) {
+                std::lock_guard<std::mutex> lock(g_pak_mu);
+                const auto& e = it->second;
+                out.resize(static_cast<size_t>(e.size));
+                if (e.size > 0) {
+#ifdef PLATFORM_VITA
+                    if (g_pak_fd >= 0) {
+                        int got = sceIoPread(g_pak_fd, &out[0], static_cast<SceSize>(e.size), static_cast<SceOff>(e.offset));
+                        if (got != static_cast<int>(e.size)) {
+                            out.clear();
+                            return false;
+                        }
+                        return true;
+                    }
+#endif
+                    if (!g_pak_file || fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
+                        std::fread(&out[0], 1, static_cast<size_t>(e.size), g_pak_file) != static_cast<size_t>(e.size)) {
+                        out.clear();
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+    }
     std::vector<uint8_t> bytes;
     if (!read_file_bytes(full_path, bytes)) return false;
     out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());

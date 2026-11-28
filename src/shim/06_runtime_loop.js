@@ -30,7 +30,9 @@
                             return Reflect.get(target, prop, receiver);
                         }
                     });
-                    DataManager.onLoad(global[name]);
+                    // Do NOT call DataManager.onLoad(global[name]) here: it iterates array[0..length-1],
+                    // which would trigger the Proxy to synchronously read & parse all 221 troops (12.5 MB, ~6.6s)
+                    // at boot even though Troops have no .note metadata!
                     return;
                 }
                 if (src === 'CommonEvents.json' && __native.fileExists('data/CommonEvents_meta.json')) {
@@ -64,7 +66,7 @@
                         }
                     }
                     global[name] = ceArr;
-                    DataManager.onLoad(global[name]);
+                    // CommonEvents have no .note metadata; skip DataManager.onLoad() loop
                     return;
                 }
                 return _origLoadDataFile.call(this, name, src);
@@ -174,8 +176,10 @@
                     var t1 = prof ? __native.now() : 0;
                     this._scene = this._nextScene;
                     if (this._scene) {
-                        _trimImageCacheLRU(12);
-                        __native.gc();
+                        if (fromName !== 'none') {
+                            _trimImageCacheLRU(12);
+                            __native.gc();
+                        }
                         var t2 = prof ? __native.now() : 0;
                         this._scene.attachReservation();
                         this._scene.create();

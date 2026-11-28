@@ -27,9 +27,20 @@ bool Renderer::init(int logical_w, int logical_h, bool headless) {
         return false;
     }
 
+    int num_drivers = SDL_GetNumRenderDrivers();
+    std::string drv_list;
+    for (int i = 0; i < num_drivers; ++i) {
+        SDL_RendererInfo di{};
+        if (SDL_GetRenderDriverInfo(i, &di) == 0 && di.name) {
+            if (!drv_list.empty()) drv_list += ", ";
+            drv_list += di.name;
+        }
+    }
+    platform::log_info("[BootProf] SDL2 render drivers (%d): [%s]", num_drivers, drv_list.c_str());
+
 #ifdef PLATFORM_VITA
-    // Prefer Vita's native GXM 2D renderer over vitaGL/OpenGLES for faster 2D texture uploads
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "vita_gxm");
+    // Prefer Vita's native GXM 2D renderer over vitaGL/OpenGLES for faster startup & 2D texture uploads
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "VITA gxm");
     int win_w = 960;
     int win_h = 544;
     uint32_t win_flags = SDL_WINDOW_SHOWN;

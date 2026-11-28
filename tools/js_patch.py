@@ -90,6 +90,34 @@ PLUGIN_EVAL_PATCHES = {
     ],
     "js/plugins/YEP_MainMenuManager.js": [
         (
+            "Yanfly.MMM.Name[Yanfly.i] = eval(Yanfly.line);",
+            "Yanfly.MMM.Name[Yanfly.i] = String(Yanfly.Parameters['Menu ' + Yanfly.i + ' Name']);",
+        ),
+        (
+            "Yanfly.MMM.Symbol[Yanfly.i] = eval(Yanfly.line);",
+            "Yanfly.MMM.Symbol[Yanfly.i] = String(Yanfly.Parameters['Menu ' + Yanfly.i + ' Symbol']);",
+        ),
+        (
+            "Yanfly.MMM.Show[Yanfly.i] = eval(Yanfly.line);",
+            "Yanfly.MMM.Show[Yanfly.i] = String(Yanfly.Parameters['Menu ' + Yanfly.i + ' Show']);",
+        ),
+        (
+            "Yanfly.MMM.Enabled[Yanfly.i] = eval(Yanfly.line);",
+            "Yanfly.MMM.Enabled[Yanfly.i] = String(Yanfly.Parameters['Menu ' + Yanfly.i + ' Enabled']);",
+        ),
+        (
+            "Yanfly.MMM.Ext[Yanfly.i] = eval(Yanfly.line);",
+            "Yanfly.MMM.Ext[Yanfly.i] = String(Yanfly.Parameters['Menu ' + Yanfly.i + ' Ext']);",
+        ),
+        (
+            "Yanfly.MMM.MainBind[Yanfly.i] = eval(Yanfly.line);",
+            "Yanfly.MMM.MainBind[Yanfly.i] = String(Yanfly.Parameters['Menu ' + Yanfly.i + ' Main Bind']);",
+        ),
+        (
+            "Yanfly.MMM.ActorBind[Yanfly.i] = eval(Yanfly.line);",
+            "Yanfly.MMM.ActorBind[Yanfly.i] = String(Yanfly.Parameters['Menu ' + Yanfly.i + ' Actor Bind']);",
+        ),
+        (
             "if (!eval(show)) return;",
             "if (!(new Function('i', 'return (' + show + ');')).call(this, i)) return;",
         ),
