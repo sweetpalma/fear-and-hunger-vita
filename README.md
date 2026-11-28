@@ -35,6 +35,13 @@ tools/
   setup_hermes_macos.sh      # Optional: builds local Static Hermes for native macOS dev
 ```
 
+## Documentation
+
+- [docs/ARCHITECTURE.md](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/docs/ARCHITECTURE.md) — Runtime architecture, `FHPAK001` / `FHT2` formats, memory management, and Vita optimizations
+- [docs/SHIMS.md](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/docs/SHIMS.md) — Reference for all six JS shim modules (`src/shim/01_env.js`..`06_runtime_loop.js`)
+- [docs/HERMES.md](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/docs/HERMES.md) — Static Hermes PS Vita port, linker notes, and `eval()` patching
+- [docs/RESOURCES.md](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/docs/RESOURCES.md) — Asset audit, `bundle.py` pipeline, and Vita memory budget
+
 ## Quick Start (Docker Compose)
 
 Place your legal copy of *Fear & Hunger* in `data/game/www/`, then:
