@@ -552,20 +552,37 @@
             global.Sprite_Character.prototype.update = function() {
                 var ch = this._character;
                 if (ch && ch._eventId !== undefined && this._vitaInited && global.$gameMap) {
-                    var dx = ch._realX - global.$gameMap._displayX;
-                    var dy = ch._realY - global.$gameMap._displayY;
-                    if ((dx < -2 || dx > 19 || dy < -2 || dy > 15) &&
-                        (!this._animationSprites || this._animationSprites.length === 0) &&
-                        !this._balloonSprite) {
+                    var noAnim = (!this._animationSprites || this._animationSprites.length === 0) && !this._balloonSprite;
+                    // Fast-skip invisible trigger/light events that have no graphic and no active balloon/animation
+                    if (!ch._characterName && !ch._tileId && !this._characterName && !this._tileId &&
+                        !ch._balloonId && !ch._animationId && noAnim) {
+                        this.visible = false;
+                        return;
+                    }
+                    var map = global.$gameMap;
+                    var dx = ch._realX - map._displayX;
+                    var dy = ch._realY - map._displayY;
+                    if ((dx < -2 || dx > 19 || dy < -2 || dy > 15) && noAnim) {
                         this.visible = false;
                         return;
                     }
                     // For stationary visible events, update screen X/Y every frame (smooth scrolling)
-                    // and full bitmap/frame/animation logic every 2nd frame.
-                    if (!ch.isMoving() && !ch.isJumping() && ((ch._eventId + (++_sprCharTick)) & 1) === 0) {
-                        this.x = ch.screenX();
-                        this.y = ch.screenY();
-                        return;
+                    // and full bitmap/frame/animation logic every 2nd frame (animated) or 4th frame (static).
+                    if (!ch.isMoving() && !ch.isJumping() && noAnim && !ch._balloonId && !ch._animationId) {
+                        var mask = ch._stepAnime ? 1 : 3;
+                        if (((ch._eventId + (++_sprCharTick)) & mask) !== 0) {
+                            if (!map.isLoopHorizontal() && !map.isLoopVertical()) {
+                                var tw = map.tileWidth();
+                                var th = map.tileHeight();
+                                var sy = (ch._tileId > 0 || ch._isObjectCharacter) ? 0 : 6;
+                                this.x = Math.round(dx * tw + tw * 0.5);
+                                this.y = Math.round(dy * th + th - sy);
+                            } else {
+                                this.x = ch.screenX();
+                                this.y = ch.screenY();
+                            }
+                            return;
+                        }
                     }
                 }
                 this._vitaInited = true;
@@ -584,6 +601,72 @@
             };
         }
 
+        // Skip redundant $gameMap.requestRefresh() (344-event full refresh) when parallel events write unchanged values
+        if (typeof global.Game_Switches === 'function') {
+            var _origSwSet = global.Game_Switches.prototype.setValue;
+            global.Game_Switches.prototype.setValue = function(switchId, value) {
+                if (switchId > 0 && global.$dataSystem && switchId < global.$dataSystem.switches.length) {
+                    if (this._data[switchId] !== undefined && !!this._data[switchId] === !!value) return;
+                }
+                return _origSwSet.call(this, switchId, value);
+            };
+        }
+        if (typeof global.Game_Variables === 'function') {
+            var _origVarSet = global.Game_Variables.prototype.setValue;
+            global.Game_Variables.prototype.setValue = function(variableId, value) {
+                if (variableId > 0 && global.$dataSystem && variableId < global.$dataSystem.variables.length) {
+                    var v = (typeof value === 'number') ? Math.floor(value) : value;
+                    if (this._data[variableId] === v) return;
+                }
+                return _origVarSet.call(this, variableId, value);
+            };
+        }
+
+        // Remove TerraxLighting's per-frame note.split(" ") in Game_CharacterBase.updateMove
+        // (native GPU lightmap reads event._realX/_realY directly)
+        if (typeof global.Game_CharacterBase === 'function') {
+            global.Game_CharacterBase.prototype.updateMove = function() {
+                if (this._x < this._realX) {
+                    this._realX = Math.max(this._realX - this.distancePerFrame(), this._x);
+                }
+                if (this._x > this._realX) {
+                    this._realX = Math.min(this._realX + this.distancePerFrame(), this._x);
+                }
+                if (this._y < this._realY) {
+                    this._realY = Math.max(this._realY - this.distancePerFrame(), this._y);
+                }
+                if (this._y > this._realY) {
+                    this._realY = Math.min(this._realY + this.distancePerFrame(), this._y);
+                }
+                if (!this.isMoving()) {
+                    this.refreshBushDepth();
+                }
+            };
+        }
+
+        // Short-circuit YEP_EventChasePlayer per-frame hooks on non-chasing, fixed events (340/344 on Map 75)
+        if (typeof global.Game_Event === 'function') {
+            if (global.Game_Event.prototype.updateSelfMovement) {
+                var _origEvSelfMove = global.Game_Event.prototype.updateSelfMovement;
+                global.Game_Event.prototype.updateSelfMovement = function() {
+                    if (this._moveType === 0 && !(this._chaseRange > 0) && !(this._fleeRange > 0) &&
+                        !this._chasePlayer && !this._fleePlayer && !this._returnPhase) {
+                        return;
+                    }
+                    return _origEvSelfMove.call(this);
+                };
+            }
+            if (global.Game_Event.prototype.updateAlert) {
+                var _origEvAlert = global.Game_Event.prototype.updateAlert;
+                global.Game_Event.prototype.updateAlert = function() {
+                    if (!this._chasePlayer && !this._fleePlayer && !this._alertPlayer && !(this._alertLock > 0)) {
+                        return;
+                    }
+                    return _origEvAlert.call(this);
+                };
+            }
+        }
+
         // Distance-based throttling for Game_Map.updateEvents (no per-event JSI timer overhead!)
         if (typeof global.Game_Map === 'function') {
             var _vitaEvtFrame = 0;
@@ -592,9 +675,11 @@
                 var cx = this._displayX + 8.5;
                 var cy = this._displayY + 6.5;
                 var events = this.events();
-                var dense = events.length > 20;
+                var nEv = events.length;
+                var dense = nEv > 20;
+                var veryDense = nEv > 100;
                 var shiftHeld = (typeof global.Input === 'object' && global.Input && global.Input.isPressed('shift'));
-                for (var i = 0; i < events.length; i++) {
+                for (var i = 0; i < nEv; i++) {
                     var ev = events[i];
                     if (!ev) continue;
                     var tr = ev._trigger;
@@ -606,12 +691,24 @@
                         if (mask === 0 || ((ev._eventId + _vitaEvtFrame) & mask) === 0) {
                             ev.update();
                         }
-                    } else if (ev.isMoving() || ev.isJumping()) {
+                    } else if (ev.isMoving() || ev.isJumping() || ev._moveRouteForcing ||
+                               ev._moveType !== 0 || ev._chaseRange > 0 || ev._fleeRange > 0 ||
+                               ev._chasePlayer || ev._fleePlayer || ev._returnPhase) {
                         ev.update();
                     } else {
                         var dx = ev._realX - cx;
                         var dy = ev._realY - cy;
-                        if ((dx >= -11 && dx <= 11 && dy >= -9 && dy <= 9) || ((ev._eventId + _vitaEvtFrame) & 15) === 0) {
+                        if (dx >= -10 && dx <= 10 && dy >= -8 && dy <= 8) {
+                            if (!veryDense) {
+                                ev.update();
+                            } else {
+                                // On 100+ event maps (e.g. Map 75), stagger stationary fixed props/tombs
+                                var smask = ev._stepAnime ? 1 : 3;
+                                if (((ev._eventId + _vitaEvtFrame) & smask) === 0) {
+                                    ev.update();
+                                }
+                            }
+                        } else if (((ev._eventId + _vitaEvtFrame) & (veryDense ? 31 : 15)) === 0) {
                             ev.update();
                         }
                     }
