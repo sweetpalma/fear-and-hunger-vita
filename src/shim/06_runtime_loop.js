@@ -499,10 +499,11 @@
         // transition even when 0-3 pictures are active! Create them on-demand in z-order instead.
         if (typeof global.Spriteset_Base === 'function' && global.Spriteset_Base.prototype.createPictures) {
             global.Spriteset_Base.prototype.createPictures = function() {
-                var width = Graphics.boxWidth;
-                var height = Graphics.boxHeight;
-                var x = (Graphics.width - width) / 2;
-                var y = (Graphics.height - height) / 2;
+                var g = global.Graphics;
+                var width = g.boxWidth;
+                var height = g.boxHeight;
+                var x = (g.width - width) / 2;
+                var y = (g.height - height) / 2;
                 this._pictureContainer = new global.Sprite();
                 this._pictureContainer.setFrame(x, y, width, height);
                 this._vitaPicSprites = {};
@@ -598,27 +599,6 @@
                 if ((this._vitaSortTick & 7) === 1) {
                     _origSortChildren.call(this);
                 }
-            };
-        }
-
-        // Skip redundant $gameMap.requestRefresh() (344-event full refresh) when parallel events write unchanged values
-        if (typeof global.Game_Switches === 'function') {
-            var _origSwSet = global.Game_Switches.prototype.setValue;
-            global.Game_Switches.prototype.setValue = function(switchId, value) {
-                if (switchId > 0 && global.$dataSystem && switchId < global.$dataSystem.switches.length) {
-                    if (this._data[switchId] !== undefined && !!this._data[switchId] === !!value) return;
-                }
-                return _origSwSet.call(this, switchId, value);
-            };
-        }
-        if (typeof global.Game_Variables === 'function') {
-            var _origVarSet = global.Game_Variables.prototype.setValue;
-            global.Game_Variables.prototype.setValue = function(variableId, value) {
-                if (variableId > 0 && global.$dataSystem && variableId < global.$dataSystem.variables.length) {
-                    var v = (typeof value === 'number') ? Math.floor(value) : value;
-                    if (this._data[variableId] === v) return;
-                }
-                return _origVarSet.call(this, variableId, value);
             };
         }
 
