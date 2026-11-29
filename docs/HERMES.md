@@ -48,7 +48,7 @@ Static Hermes treats all `eval()` calls as **indirect** (global-scope) by design
   - `YEP_BattleEngineCore` (action sequence conditions, `setActorHome` X/Y, `Game_Action.speed`, `Window_BattleEnemy.autoSelect`)
   - `YEP_BaseParamControl` (param formula/min/max, `Game_Action.lukEffectRate`)
   - `YEP_DamageCore`, `YEP_BuffsStatesCore`, `YEP_X_CriticalControl`
-  - `YEP_OptionsCore`, `YEP_MainMenuManager`, `YEP_StatusMenuCore`, `YEP_ItemSynthesis`
+  - `YEP_OptionsCore`, `YEP_MainMenuManager` (including 700 boot-time `eval(Yanfly.line)` calls and runtime `eval()` sites), `YEP_StatusMenuCore`, `YEP_ItemSynthesis`
   - `Olivia_OctoBattle`, `HIME_DisabledChoiceConditions`, `HIME_ConditionalChoiceText`
 
 [tools/js_compile.py](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/tools/js_compile.py) bundles `src/shim/01_env.js`..`06_runtime_loop.js`, applies `js_patch.py`, runs `shermes -O -emit-c` across all 55 units, and writes C files incrementally (preserving mtimes of unchanged units for fast rebuilds).
@@ -78,6 +78,6 @@ docker compose run --rm vita
 
 ## 5. Hardware Verification Status (PS Vita)
 Verified on real PS Vita hardware:
-- **Boot & UI:** Boots cleanly through Pretitle → Title → Character Select → Name Entry → Gameplay with full `Eczar-Regular.ttf` em-square text rendering.
-- **Performance:** `60 FPS` on light maps (`Map 10`, Title, Menus), `25–28 FPS` on heavy courtyard (`Map 74`, 156 events), **`35–42 FPS`** in main dungeon halls (`Map 76`, 86 events) with GPU `TilemapRenderer` (`xform=1.1ms + walk+draw=3.1ms`) and `1.0×` real-time movement scaling.
-- **Stability & Memory:** Zero crashes/OOM across dense maps (`Map 77`, 231 events) and combat (`Scene_Battle` against Maneba & Guard); JS heap stays at **~10–16 MB**.
+- **Boot & Transitions:** Boots to Pretitle in **~5.9 s** and Title in **~10.7 s** (down from ~25.1 s); `Scene_Load` / `Scene_Menu` open in **~89–91 ms** (down from ~820–875 ms); `Scene_Battle` enters in **~340 ms** (down from ~4.0 s). Full Pretitle → Title → Character Select → Name Entry → Gameplay flow verified.
+- **Performance:** **60 FPS** on Title, Menus, and light maps (`Map 10`); **46–61 FPS** in `Scene_Battle`; **24.5–30.2 FPS** in dense dungeons (`Map 006`, including active guard chases with A* spatial hash); **35–42 FPS** in main dungeon halls (`Map 76`) — all with batched GPU `TilemapRenderer`, **Native GPU `TerraxLighting`** (`render` ~4–8 ms/frame), and `1.0×` real-time movement scaling.
+- **Stability & Memory:** Zero crashes/OOM across dense maps (`Map 75` with 344 events, `Map 77`, `Map 006`) and full battles; JS heap stays at **~10–30 MB** inside the isolated 48 MB `HermesHeap` pool.

@@ -14,10 +14,10 @@ docker/
 src/
   main.cpp                   # Entry point, dedicated 48 MB HermesHeap pool, SDL2/Vita input loop
   platform.{h,cpp}           # Paths, logging, game.pak VFS
-  renderer.{h,cpp}           # SDL2 / vitaGL 24 MB LRU texture cache & quad renderer
-  tilemap_renderer.{h,cpp}   # Direct GPU Tilemap renderer (autotiles, shadows, animations)
+  renderer.{h,cpp}           # SDL2 / vitaGL 24 MB LRU texture cache, quad renderer & GPU lightmap
+  tilemap_renderer.{h,cpp}   # Batched Direct GPU Tilemap renderer (autotiles, shadows, animations)
   image_loader.{h,cpp}       # 2-thread async image decode pool (.fhtex / .png)
-  canvas2d.{h,cpp}           # Lazy-allocated Canvas2D, FHT2/FHTX LZ4 decoder, stb_truetype text
+  canvas2d.{h,cpp}           # Lazy-allocated Canvas2D, FHT2/FHTX LZ4 decoder, cached stb_truetype text
   audio.{h,cpp}              # stb_vorbis + SDL2 audio mixer
   hermes/
     runtime.{h,cpp}          # HermesRuntime lifecycle, AOT SHUnit loader, frame/input dispatch

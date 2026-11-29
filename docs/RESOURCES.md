@@ -49,7 +49,7 @@ Total desktop `www/` size: **~830 MB** (prepared `game.pak`: **469 MB**, **9,471
 - **Notable Heavy Plugins:**
   - Combat: `YEP_BattleEngineCore` (180 KB), `Olivia_OctoBattle` (353 KB), `YEP_BuffsStatesCore`, `YEP_DamageCore`, `YEP_BaseParamControl`, `YEP_X_CriticalControl`, `YEP_Taunt`, `Galv_ExAgiTurn`, `WeaponSkill`, `HIME_*` battle hooks.
   - UI & Menus: `YEP_MainMenuManager`, `YEP_OptionsCore`, `YEP_StatusMenuCore`, `YEP_ItemSynthesis`, `YEP_MessageCore`, `YEP_GabWindow`, `GALV_BustMenu`, `DreamX_ChoiceHelp`, `DK_Name_Input`.
-  - Visuals & Lighting: `TerraxLighting` (67 KB; software lightmask disabled on Vita while preserving plugin commands/variables), `FilterController` (149 KB), `VE_BasicModule`, `VE_FogAndOverlay`.
+  - Visuals & Lighting: `TerraxLighting` (67 KB; software lightmask replaced by Native GPU `204×156` lightmap + `64×64` additive radial glow in `src/renderer.cpp`), `FilterController` (149 KB), `VE_BasicModule`, `VE_FogAndOverlay`.
   - Timing & Input: `TDDP_FluidTimestep`, `TDDP_ManageDashing`, `YEP_ButtonCommonEvents`, `YEP_KeyboardConfig` (boot common-event scan skipped), `YEP_EventChasePlayer`, `YEP_StopMapMovement`, `HIME_PreTitleEvents`, `Community_Basic` (816×624 resolution).
 
 ### API Surface Used Across Core + Active Plugins
@@ -85,7 +85,7 @@ What it performs (without modifying `data/game/`):
 - **Dedicated `HermesHeap` Pool:** **48 MB** (`sceKernelAllocMemBlock`, allocated before `vitaGL`/SDL2; `24 MB` init / `48 MB` max HadesGC cap)
   - `Scene_Boot`: ~2.5 MB
   - `Scene_Title`: ~10.3 MB
-  - Dense dungeon maps & combat: **~10–16 MB**
+  - Dense dungeon maps & combat: **~15–30 MB**
 - **`newlib` Heap:** **120 MB** (`_newlib_heap_size_user`) for C++ runtime, mutable `Canvas2D` surfaces (0 bytes when empty/cleared), and temporary image decode buffers (immediately evicted from CPU RAM after GPU upload for file-backed textures)
 - **Worker Threads:** 2 async image decode threads × 256 KB stack
 - **JS `ImageCache` LRU Budget:** 6 MPix (plus deterministic `SceneManager.changeScene` window teardown + LRU trim keeping `img/system/` and 8 recent tilesets)
