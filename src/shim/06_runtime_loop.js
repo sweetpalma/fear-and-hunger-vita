@@ -650,6 +650,79 @@
         // Distance-based throttling for Game_Map.updateEvents (no per-event JSI timer overhead!)
         if (typeof global.Game_Map === 'function') {
             var _vitaEvtFrame = 0;
+            // Game_Map.events() builds a fresh filtered copy of _events on every call, and
+            // isEventRunning() -> isAnyEventStarting() walks every event through a closure. Both run
+            // many times per frame (player/encounter/menu/destination checks), costing ~1.2 ms each on
+            // 270-event maps. _events is only (re)built in setupEvents, so cache the filtered list by
+            // array identity. Cache lives in closure variables so JsonEx.stringify($gameMap) never sees it.
+            var _evListSrc = null, _evList = null;
+            global.Game_Map.prototype.events = function() {
+                var src = this._events;
+                if (src !== _evListSrc || !_evList) {
+                    _evList = src.filter(function(event) { return !!event; });
+                    _evListSrc = src;
+                }
+                return _evList;
+            };
+            // O(1) "any event starting" via a counter kept in sync by wrapping Game_Event.start /
+            // clearStartingFlag (the only writers of _starting; page changes go through clearStartingFlag).
+            // On a JS call costing ~2 us on Vita, even a plain 271-event isStarting() loop is ~0.5 ms and
+            // it runs from encounter/menu/destination/player/interpreter checks every frame.
+            // The counter is rebuilt whenever $gameMap._events changes identity (map change, save load).
+            var _stCount = 0, _stSrc = null;
+            if (typeof global.Game_Event === 'function') {
+                var _origEvStart = global.Game_Event.prototype.start;
+                global.Game_Event.prototype.start = function() {
+                    var was = this._starting;
+                    _origEvStart.apply(this, arguments);
+                    if (!was && this._starting) _stCount++;
+                };
+                var _origEvClear = global.Game_Event.prototype.clearStartingFlag;
+                global.Game_Event.prototype.clearStartingFlag = function() {
+                    var was = this._starting;
+                    _origEvClear.apply(this, arguments);
+                    if (was && !this._starting && _stCount > 0) _stCount--;
+                };
+            }
+            global.Game_Map.prototype.isAnyEventStarting = function() {
+                var src = this._events;
+                if (src !== _stSrc) {
+                    _stSrc = src;
+                    _stCount = 0;
+                    for (var i = 0, n = src.length; i < n; i++) {
+                        var e = src[i];
+                        if (e && e._starting) _stCount++;
+                    }
+                }
+                return _stCount > 0;
+            };
+            // YEP_StopMapMovement calls this once per moving event per frame (full _events scan each time).
+            if (typeof global.Game_Map.prototype.isAnyEventStartingQuick === 'function') {
+                global.Game_Map.prototype.isAnyEventStartingQuick = global.Game_Map.prototype.isAnyEventStarting;
+            }
+            // Deep-profiler hooks (see "EvProf"/"MapProf" logs). Set to false to remove the per-event timing cost.
+            var _DEEP_PROF = false;
+            var _evCost = {}, _evCalls = {}, _evTrig = {}, _ceCost = {}, _evTotalCalls = 0;
+            global.__fhEvProf = { cost: _evCost, calls: _evCalls, trig: _evTrig, ceCost: _ceCost };
+            function _updEv(ev) {
+                if (!_DEEP_PROF) { ev.update(); return; }
+                var t = __native.now();
+                ev.update();
+                var d = __native.now() - t;
+                var id = ev._eventId;
+                _evCost[id] = (_evCost[id] || 0) + d;
+                _evCalls[id] = (_evCalls[id] || 0) + 1;
+                _evTrig[id] = ev._trigger;
+                _evTotalCalls++;
+            }
+            function _updCe(ce) {
+                if (!_DEEP_PROF) { ce.update(); return; }
+                var t = __native.now();
+                ce.update();
+                var id = ce._commonEventId;
+                _ceCost[id] = (_ceCost[id] || 0) + (__native.now() - t);
+            }
+            global.__fhEvProfTotalCalls = function() { var n = _evTotalCalls; _evTotalCalls = 0; return n; };
             global.Game_Map.prototype.updateEvents = function() {
                 _vitaEvtFrame++;
                 var cx = this._displayX + 8.5;
@@ -664,32 +737,32 @@
                     if (!ev) continue;
                     var tr = ev._trigger;
                     if (tr === 3) {
-                        ev.update();
+                        _updEv(ev);
                     } else if (tr === 4) {
                         // Stagger parallel map events on dense maps (every 8th frame; arrow_check #34 every 2nd when shift held)
                         var mask = dense ? ((ev._eventId === 34 && shiftHeld) ? 1 : 7) : 0;
                         if (mask === 0 || ((ev._eventId + _vitaEvtFrame) & mask) === 0) {
-                            ev.update();
+                            _updEv(ev);
                         }
-                    } else if (ev.isMoving() || ev.isJumping() || ev._moveRouteForcing ||
+                    } else if (ev._realX !== ev._x || ev._realY !== ev._y || ev._jumpCount > 0 || ev._moveRouteForcing ||
                                ev._moveType !== 0 || ev._chaseRange > 0 || ev._fleeRange > 0 ||
                                ev._chasePlayer || ev._fleePlayer || ev._returnPhase) {
-                        ev.update();
+                        _updEv(ev);
                     } else {
                         var dx = ev._realX - cx;
                         var dy = ev._realY - cy;
                         if (dx >= -10 && dx <= 10 && dy >= -8 && dy <= 8) {
                             if (!veryDense) {
-                                ev.update();
+                                _updEv(ev);
                             } else {
                                 // On 100+ event maps (e.g. Map 75), stagger stationary fixed props/tombs
                                 var smask = ev._stepAnime ? 1 : 3;
                                 if (((ev._eventId + _vitaEvtFrame) & smask) === 0) {
-                                    ev.update();
+                                    _updEv(ev);
                                 }
                             }
                         } else if (((ev._eventId + _vitaEvtFrame) & (veryDense ? 31 : 15)) === 0) {
-                            ev.update();
+                            _updEv(ev);
                         }
                     }
                 }
@@ -698,7 +771,7 @@
                 for (var j = 0; j < ces.length; j++) {
                     var ce = ces[j];
                     if (ce._commonEventId === 88 || ((j + _vitaEvtFrame) & 15) === 0) {
-                        ce.update();
+                        _updCe(ce);
                     }
                 }
             };
@@ -881,6 +954,83 @@
                         'ms updateChildren(sprites+win)=' + (_smProf.children / _smProf.frames).toFixed(1) + 'ms');
                     _smProf.frames = 0; _smProf.main = 0; _smProf.children = 0;
                 }
+            };
+        }
+
+        // Deep Scene_Map profiler: inclusive per-phase timings (nested phases overlap) + top costly events.
+        // Output every 60 Scene_Map frames: "MapProf: ..." and "EvProf: ...".
+        if (typeof global.Scene_Map === 'function' && typeof global.Game_Map === 'function') {
+            var _mp = { frames: 0, t: {} };
+            var _wrapProf = function(cls, name, label) {
+                var c = global[cls];
+                if (typeof c !== 'function' || typeof c.prototype[name] !== 'function') return;
+                var orig = c.prototype[name];
+                c.prototype[name] = function() {
+                    var t0 = __native.now();
+                    var r = orig.apply(this, arguments);
+                    _mp.t[label] = (_mp.t[label] || 0) + (__native.now() - t0);
+                    return r;
+                };
+            };
+            _wrapProf('Game_Map', 'update', 'gameMap');
+            _wrapProf('Game_Map', 'updateEvents', 'events+ce');
+            _wrapProf('Game_Map', 'updateInterpreter', 'mapInterp');
+            _wrapProf('Game_Map', 'updateVehicles', 'vehicles');
+            _wrapProf('Game_Player', 'update', 'player');
+            _wrapProf('Game_Screen', 'update', 'screen');
+            _wrapProf('Game_Timer', 'update', 'timer');
+            _wrapProf('Game_Party', 'onPlayerWalk', 'onWalk');
+            _wrapProf('Game_Followers', 'update', 'followers');
+            _wrapProf('Spriteset_Map', 'update', 'spriteset');
+            _wrapProf('Scene_Map', 'updateScene', 'smUpdateScene');
+            _wrapProf('Scene_Map', 'updateEncounter', 'encounter');
+            _wrapProf('Scene_Map', 'updateCallMenu', 'callMenu');
+            _wrapProf('Scene_Map', 'updateDestination', 'destination');
+            _wrapProf('Scene_Base', 'update', 'sceneBase');
+            _wrapProf('Scene_Map', 'update', 'sceneMapTotal');
+            if (typeof SceneManager === 'object') {
+                var _smUpd = SceneManager.updateInputData;
+                SceneManager.updateInputData = function() {
+                    var t0 = __native.now();
+                    _smUpd.apply(this, arguments);
+                    _mp.t.inputData = (_mp.t.inputData || 0) + (__native.now() - t0);
+                };
+                var _smChg = SceneManager.changeScene;
+                SceneManager.changeScene = function() {
+                    var t0 = __native.now();
+                    var r = _smChg.apply(this, arguments);
+                    _mp.t.changeScene = (_mp.t.changeScene || 0) + (__native.now() - t0);
+                    return r;
+                };
+            }
+            var _mpOrigUpdate = global.Scene_Map.prototype.update;
+            global.Scene_Map.prototype.update = function() {
+                _mpOrigUpdate.apply(this, arguments);
+                if (++_mp.frames < 60) return;
+                var n = _mp.frames, parts = [];
+                for (var k in _mp.t) parts.push(k + '=' + (_mp.t[k] / n).toFixed(1));
+                var nEv = ($gameMap && $gameMap.events) ? $gameMap.events().length : 0;
+                var calls = (global.__fhEvProfTotalCalls ? global.__fhEvProfTotalCalls() : 0) / n;
+                console.log('MapProf (inclusive ms/frame, ' + nEv + ' events, ' + calls.toFixed(0) + ' ev.update/f): ' + parts.join(' '));
+                var ep = global.__fhEvProf, rows = [];
+                for (var id in ep.cost) rows.push([id, ep.cost[id], ep.calls[id], ep.trig[id]]);
+                rows.sort(function(a, b) { return b[1] - a[1]; });
+                var top = [], sumEv = 0, i;
+                for (i = 0; i < rows.length; i++) sumEv += rows[i][1];
+                for (i = 0; i < rows.length && i < 8; i++) {
+                    var r = rows[i];
+                    top.push('#' + r[0] + '(trig' + r[3] + ',' + (r[1] / n).toFixed(2) + 'ms/f,x' + r[2] + ')');
+                }
+                var crow = [];
+                for (var cid in ep.ceCost) crow.push([cid, ep.ceCost[cid]]);
+                crow.sort(function(a, b) { return b[1] - a[1]; });
+                var ctop = [];
+                for (i = 0; i < crow.length && i < 5; i++) ctop.push('CE#' + crow[i][0] + '(' + (crow[i][1] / n).toFixed(2) + 'ms/f)');
+                console.log('EvProf: eventsTotal=' + (sumEv / n).toFixed(1) + 'ms/f top: ' + top.join(' ') + ' | ' + ctop.join(' '));
+                _mp.frames = 0; _mp.t = {};
+                for (var a in ep.cost) delete ep.cost[a];
+                for (var b in ep.calls) delete ep.calls[b];
+                for (var c2 in ep.ceCost) delete ep.ceCost[c2];
             };
         }
 
