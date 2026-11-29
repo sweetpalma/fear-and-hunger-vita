@@ -19,6 +19,11 @@ public:
         float dx, dy, dw, dh;
     };
 
+    struct Light {
+        float x, y, radius;
+        uint8_t r, g, b;
+    };
+
     Renderer() = default;
     ~Renderer();
 
@@ -36,6 +41,7 @@ public:
                            const Quad* quads, size_t count, float alpha);
     void draw_solid_rect(float x, float y, float w, float h, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
     void draw_solid_rects_batch(const SDL_FRect* rects, size_t count, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+    void draw_lightmap(uint8_t amb_r, uint8_t amb_g, uint8_t amb_b, const Light* lights, size_t count);
     void end_frame();
 
     void release_texture(int canvas_id);
@@ -74,6 +80,9 @@ private:
     SDL_Window* window_ = nullptr;
     SDL_Renderer* sdl_renderer_ = nullptr;
     SDL_Texture* target_tex_ = nullptr;
+    SDL_Texture* lightmap_tex_ = nullptr;
+    SDL_Texture* glow_tex_ = nullptr;
+    int lightmap_w_ = 0, lightmap_h_ = 0;
     int present_x_ = 0, present_y_ = 0, present_w_ = 816, present_h_ = 624;
     std::unordered_map<int, CachedTex> tex_cache_;
 

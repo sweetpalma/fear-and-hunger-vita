@@ -292,6 +292,12 @@
             }
             return;
         }
+        // GPU Lightmap layer (replaces TerraxLighting's 866x630 software lightmask)
+        if (node._gpuLightmask && typeof node._renderGpuLights === 'function') {
+            _renderDrawCount++;
+            node._renderGpuLights();
+            return;
+        }
         // Graphics shapes (e.g. ScreenSprite fade)
         if (node instanceof Graphics && node._shapes.length > 0 && !node.isMask) {
             for (var s = 0; s < node._shapes.length; s++) {

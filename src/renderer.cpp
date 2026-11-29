@@ -113,6 +113,14 @@ void Renderer::shutdown() {
     tex_cache_.clear();
     vram_bytes_ = 0;
 
+    if (glow_tex_) {
+        SDL_DestroyTexture(glow_tex_);
+        glow_tex_ = nullptr;
+    }
+    if (lightmap_tex_) {
+        SDL_DestroyTexture(lightmap_tex_);
+        lightmap_tex_ = nullptr;
+    }
     if (target_tex_) {
         SDL_DestroyTexture(target_tex_);
         target_tex_ = nullptr;
@@ -489,6 +497,82 @@ void Renderer::draw_solid_rects_batch(const SDL_FRect* rects, size_t count, uint
         SDL_SetRenderDrawColor(sdl_renderer_, r, g, b, a);
         SDL_RenderFillRectsF(sdl_renderer_, rects, static_cast<int>(count));
     }
+}
+
+void Renderer::draw_lightmap(uint8_t amb_r, uint8_t amb_g, uint8_t amb_b,
+                             const Light* lights, size_t count) {
+    if (headless_ || !sdl_renderer_) return;
+
+    // Lazily create quarter-res GPU lightmap target (204x156, ~124 KB) and 64x64 radial glow texture
+    if (!lightmap_tex_) {
+        lightmap_w_ = std::max(64, logical_w_ / 4);
+        lightmap_h_ = std::max(64, logical_h_ / 4);
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+        lightmap_tex_ = SDL_CreateTexture(sdl_renderer_, SDL_PIXELFORMAT_ABGR8888,
+                                          SDL_TEXTUREACCESS_TARGET, lightmap_w_, lightmap_h_);
+        if (lightmap_tex_) {
+            SDL_SetTextureBlendMode(lightmap_tex_, SDL_BLENDMODE_MOD);
+        }
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+    }
+    if (!glow_tex_) {
+        constexpr int kGlowSz = 64;
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+        glow_tex_ = SDL_CreateTexture(sdl_renderer_, SDL_PIXELFORMAT_ABGR8888,
+                                      SDL_TEXTUREACCESS_STATIC, kGlowSz, kGlowSz);
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+        if (glow_tex_) {
+            std::vector<uint8_t> pix(kGlowSz * kGlowSz * 4);
+            const float half = (kGlowSz - 1) * 0.5f;
+            const float inv_r = 1.0f / half;
+            for (int y = 0; y < kGlowSz; ++y) {
+                float dy = (y - half) * inv_r;
+                for (int x = 0; x < kGlowSz; ++x) {
+                    float dx = (x - half) * inv_r;
+                    float dist = std::sqrt(dx * dx + dy * dy);
+                    float v = dist >= 1.0f ? 0.0f : (1.0f - dist);
+                    // Smooth falloff matching TerraxLighting's soft torch gradient
+                    v = v * std::sqrt(v);
+                    uint8_t c = static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, v * 255.0f + 0.5f)));
+                    size_t idx = (static_cast<size_t>(y) * kGlowSz + x) * 4;
+                    pix[idx + 0] = c;
+                    pix[idx + 1] = c;
+                    pix[idx + 2] = c;
+                    pix[idx + 3] = 255;
+                }
+            }
+            SDL_UpdateTexture(glow_tex_, nullptr, pix.data(), kGlowSz * 4);
+            SDL_SetTextureBlendMode(glow_tex_, SDL_BLENDMODE_ADD);
+        }
+    }
+    if (!lightmap_tex_ || !glow_tex_) return;
+
+    // 1. Render ambient darkness + additive light quads into 204x156 GPU lightmap
+    SDL_SetRenderTarget(sdl_renderer_, lightmap_tex_);
+    SDL_SetRenderDrawBlendMode(sdl_renderer_, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(sdl_renderer_, amb_r, amb_g, amb_b, 255);
+    SDL_RenderClear(sdl_renderer_);
+
+    const float sx = static_cast<float>(lightmap_w_) / static_cast<float>(logical_w_);
+    const float sy = static_cast<float>(lightmap_h_) / static_cast<float>(logical_h_);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& l = lights[i];
+        if (l.radius <= 1.0f) continue;
+        SDL_SetTextureColorMod(glow_tex_, l.r, l.g, l.b);
+        SDL_FRect dst{
+            (l.x - l.radius) * sx,
+            (l.y - l.radius) * sy,
+            (l.radius * 2.0f) * sx,
+            (l.radius * 2.0f) * sy
+        };
+        SDL_RenderCopyF(sdl_renderer_, glow_tex_, nullptr, &dst);
+    }
+
+    // 2. Restore main render target and multiply lightmap over the scene in 1 GPU quad
+    SDL_SetRenderTarget(sdl_renderer_, target_tex_);
+    SDL_SetRenderDrawBlendMode(sdl_renderer_, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureBlendMode(lightmap_tex_, SDL_BLENDMODE_MOD);
+    SDL_RenderCopy(sdl_renderer_, lightmap_tex_, nullptr, nullptr);
 }
 
 void Renderer::end_frame() {

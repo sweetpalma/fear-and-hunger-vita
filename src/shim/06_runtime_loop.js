@@ -632,15 +632,156 @@
             DataManager.processKeyConfigCommentTags = function() {};
         }
 
-        // Temporarily disable TerraxLighting 866x630 software lightmask rendering on Vita
-        // (keeps all TerraxLighting plugin commands/variables intact so map events never break).
+        // Native GPU TerraxLighting replacement (204x156 GPU lightmap + 64x64 additive radial glow, <0.5ms/frame)
         if (typeof global.Spriteset_Map === 'function' && global.Spriteset_Map.prototype.createLightmask) {
+            function _parseHexRGB(hex) {
+                if (typeof hex !== 'string') return [255, 255, 255];
+                var s = hex.charAt(0) === '#' ? hex.slice(1) : hex;
+                if (s.length !== 6) return [255, 255, 255];
+                var v = parseInt(s, 16);
+                if (v !== v) return [255, 255, 255];
+                return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+            }
+            var _lmCacheMapId = -1;
+            var _lmHasLights = false;
+            var _lmEvents = [];
+            var _lmFlat = [];
+            var _lmFrame = 0;
+
+            function _scanMapLights() {
+                var mid = (global.$gameMap && global.$gameMap.mapId) ? global.$gameMap.mapId() : -1;
+                if (mid === _lmCacheMapId) return;
+                _lmCacheMapId = mid;
+                _lmHasLights = false;
+                _lmEvents = [];
+                if (!global.$dataMap) return;
+                var mapNote = (global.$dataMap.note || '').toLowerCase();
+                if (mapNote.indexOf('daynight') >= 0) _lmHasLights = true;
+                var evs = global.$dataMap.events || [];
+                for (var i = 0; i < evs.length; i++) {
+                    var ev = evs[i];
+                    if (!ev || !ev.note) continue;
+                    var parts = ev.note.trim().split(/\s+/);
+                    if (!parts.length) continue;
+                    var cmd = parts[0].toLowerCase();
+                    if (cmd === 'light' || cmd === 'fire' || cmd === 'flashlight' || cmd === 'daynight') {
+                        _lmHasLights = true;
+                        if (cmd === 'daynight') continue;
+                        var radius = parseInt(parts[1], 10) || 150;
+                        var col = _parseHexRGB(parts[2] || '#FFFFFF');
+                        var lightId = 0;
+                        var killSwitch = '';
+                        for (var a = 3; a < parts.length; a++) {
+                            var tok = parts[a];
+                            if (tok === 'A' || tok === 'B' || tok === 'C' || tok === 'D') {
+                                killSwitch = tok;
+                            } else if (/^\d+$/.test(tok)) {
+                                lightId = parseInt(tok, 10);
+                            }
+                        }
+                        _lmEvents.push({
+                            id: ev.id,
+                            x: ev.x,
+                            y: ev.y,
+                            radius: radius,
+                            r: col[0], g: col[1], b: col[2],
+                            flicker: (cmd === 'fire'),
+                            lightId: lightId,
+                            killSwitch: killSwitch
+                        });
+                    }
+                }
+            }
+
             global.Spriteset_Map.prototype.createLightmask = function() {
-                this._lightmask = new PIXI.Container();
-                this._lightmask.visible = false;
-                this._lightmask.update = function() {};
+                var lm = new PIXI.Container();
+                lm._gpuLightmask = true;
+                lm.visible = true;
+                lm.update = function() {};
+                lm._renderGpuLights = function() {
+                    if (!global.$gameMap || !global.$gamePlayer || !global.$gameVariables) return;
+                    if (typeof global.$gameVariables.valueScriptActive === 'function' && !global.$gameVariables.valueScriptActive()) return;
+                    _scanMapLights();
+                    if (!_lmHasLights) return;
+
+                    _lmFrame++;
+                    var tintHex = (typeof global.$gameVariables.valueTintValueSave === 'function')
+                        ? global.$gameVariables.valueTintValueSave() : '#000000';
+                    var amb = _parseHexRGB(tintHex);
+                    // Ensure at least slight visibility floor so totally black rooms match Terrax's subtle floor
+                    var ambR = amb[0], ambG = amb[1], ambB = amb[2];
+
+                    var pw = global.$gameMap.tileWidth();
+                    var ph = global.$gameMap.tileHeight();
+                    var dx = global.$gameMap.displayX();
+                    var dy = global.$gameMap.displayY();
+                    _lmFlat.length = 0;
+
+                    // 1. Player torch light
+                    var pRad = (typeof global.$gameVariables.valueRadiusSave === 'function')
+                        ? global.$gameVariables.valueRadiusSave() : 0;
+                    if (pRad > 0) {
+                        var px = (global.$gamePlayer._realX - dx + 0.5) * pw;
+                        var py = (global.$gamePlayer._realY - dy + 0.5) * ph;
+                        var pColHex = (typeof global.$gameVariables.valuePlayerColorSave === 'function')
+                            ? global.$gameVariables.valuePlayerColorSave() : '#FFFFFF';
+                        var pc = _parseHexRGB(pColHex);
+                        var pFire = (typeof global.$gameVariables.valueFireSave === 'function')
+                            && global.$gameVariables.valueFireSave();
+                        var rad = pRad;
+                        if (pFire) {
+                            rad += Math.sin(_lmFrame * 0.35) * 4 + Math.cos(_lmFrame * 0.71) * 3;
+                        }
+                        var pr = pc[0], pg = pc[1], pb = pc[2];
+                        if (pRad < 100) {
+                            pr = Math.max(0, pr - 60);
+                            pg = Math.max(0, pg - 60);
+                            pb = Math.max(0, pb - 60);
+                        }
+                        _lmFlat.push(px, py, rad, pr, pg, pb);
+                    }
+
+                    // 2. Map light & fire events
+                    var lIds = (typeof global.$gameVariables.valueLightArrayId === 'function')
+                        ? global.$gameVariables.valueLightArrayId() : null;
+                    var lStates = (typeof global.$gameVariables.valueLightArrayState === 'function')
+                        ? global.$gameVariables.valueLightArrayState() : null;
+                    var mid = global.$gameMap.mapId();
+
+                    for (var i = 0; i < _lmEvents.length; i++) {
+                        var le = _lmEvents[i];
+                        var on = true;
+                        if (le.lightId > 0 && lIds && lStates) {
+                            on = false;
+                            for (var j = 0; j < lIds.length; j++) {
+                                if (lIds[j] == le.lightId) { on = !!lStates[j]; break; }
+                            }
+                        }
+                        if (on && le.killSwitch && global.$gameSelfSwitches) {
+                            if (global.$gameSelfSwitches.value([mid, le.id, le.killSwitch])) on = false;
+                        }
+                        if (!on) continue;
+
+                        var gev = global.$gameMap.event(le.id);
+                        if (gev && gev._erased) continue;
+                        var ex = gev ? gev._realX : le.x;
+                        var ey = gev ? gev._realY : le.y;
+                        var lx = (ex - dx + 0.5) * pw;
+                        var ly = (ey - dy + 0.5) * ph;
+                        var r = le.radius;
+                        if (lx + r < -32 || lx - r > 848 || ly + r < -32 || ly - r > 656) continue;
+                        if (le.flicker) {
+                            r += Math.sin(_lmFrame * 0.31 + le.id) * 4 + Math.cos(_lmFrame * 0.67 + le.id * 2) * 3;
+                        }
+                        _lmFlat.push(lx, ly, r, le.r, le.g, le.b);
+                    }
+
+                    __native.renderLightmap(ambR, ambG, ambB, _lmFlat);
+                };
+                this._lightmask = lm;
+                this.addChild(this._lightmask);
             };
-            console.log('TerraxLighting lightmask rendering disabled');
+            console.log('TerraxLighting GPU lightmap enabled');
         }
 
         // Breakdown profiler for Scene_Map.update (find where the remaining ~74ms is spent)

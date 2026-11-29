@@ -106,6 +106,35 @@ void install_render_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
                                      off_x, off_y, alpha, bids);
         return jsi::Value::undefined();
     });
+
+    bind_fn(rt, native, "renderLightmap", 4, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 4 || !args[3].isObject()) return jsi::Value::undefined();
+        uint8_t ar = static_cast<uint8_t>(std::max(0, std::min(255, to_i32(rt, args[0]))));
+        uint8_t ag = static_cast<uint8_t>(std::max(0, std::min(255, to_i32(rt, args[1]))));
+        uint8_t ab = static_cast<uint8_t>(std::max(0, std::min(255, to_i32(rt, args[2]))));
+
+        static std::vector<Renderer::Light> lights;
+        lights.clear();
+        jsi::Object arrObj = args[3].asObject(rt);
+        if (arrObj.isArray(rt)) {
+            jsi::Array arr = arrObj.asArray(rt);
+            size_t len = arr.size(rt);
+            size_t n = len / 6;
+            lights.reserve(n);
+            for (size_t i = 0; i + 5 < len; i += 6) {
+                Renderer::Light l{};
+                l.x = static_cast<float>(to_num(rt, arr.getValueAtIndex(rt, i + 0)));
+                l.y = static_cast<float>(to_num(rt, arr.getValueAtIndex(rt, i + 1)));
+                l.radius = static_cast<float>(to_num(rt, arr.getValueAtIndex(rt, i + 2)));
+                l.r = static_cast<uint8_t>(std::max(0, std::min(255, to_i32(rt, arr.getValueAtIndex(rt, i + 3), 255))));
+                l.g = static_cast<uint8_t>(std::max(0, std::min(255, to_i32(rt, arr.getValueAtIndex(rt, i + 4), 255))));
+                l.b = static_cast<uint8_t>(std::max(0, std::min(255, to_i32(rt, arr.getValueAtIndex(rt, i + 5), 255))));
+                lights.push_back(l);
+            }
+        }
+        self->renderer().draw_lightmap(ar, ag, ab, lights.data(), lights.size());
+        return jsi::Value::undefined();
+    });
 }
 
 } // namespace fh_jsi
