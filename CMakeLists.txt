@@ -123,6 +123,10 @@ if(VITA)
     vita_create_vpk(FearAndHunger.vpk ${VITA_TITLEID} eboot.bin
         VERSION ${VITA_VERSION}
         NAME "${VITA_APP_NAME}"
+        FILE src/livearea/icon0.png sce_sys/icon0.png
+        FILE src/livearea/bg.png sce_sys/livearea/contents/bg.png
+        FILE src/livearea/startup.png sce_sys/livearea/contents/startup.png
+        FILE src/livearea/template.xml sce_sys/livearea/contents/template.xml
     )
 else()
     # macOS / Linux desktop build
