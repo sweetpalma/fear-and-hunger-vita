@@ -40,7 +40,7 @@ else()
 endif()
 
 # --- AOT-compiled JS units (bootstrap + RPG Maker MV core + 46 plugins) ---
-set(AOT_JS_DIR "${CMAKE_SOURCE_DIR}/build/aot_js" CACHE PATH "Path to shermes-generated AOT C sources")
+set(AOT_JS_DIR "${CMAKE_SOURCE_DIR}/build/aot" CACHE PATH "Path to shermes-generated AOT C sources")
 include("${AOT_JS_DIR}/aot_sources.cmake")
 add_library(aot_js STATIC ${AOT_JS_SOURCES})
 target_include_directories(aot_js PRIVATE ${HERMES_INCLUDE_DIRS})
@@ -120,7 +120,7 @@ if(VITA)
     )
 
     vita_create_self(eboot.bin fear_and_hunger UNSAFE)
-    vita_create_vpk(FearAndHunger.vpk ${VITA_TITLEID} eboot.bin
+    vita_create_vpk(funger.vpk ${VITA_TITLEID} eboot.bin
         VERSION ${VITA_VERSION}
         NAME "${VITA_APP_NAME}"
         FILE src/livearea/icon0.png sce_sys/icon0.png

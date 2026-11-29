@@ -288,7 +288,7 @@ def pack_directory(src_dir: Path, pak_path: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare Fear & Hunger assets for QuickJS/Vita")
     parser.add_argument("--src", default="data/game/www", help="Source RPG Maker MV www directory")
-    parser.add_argument("--dst", default="build/gamedata", help="Output directory")
+    parser.add_argument("--dst", default="build/data", help="Output directory")
     parser.add_argument("--pack", default="", help="Also pack into a single-file FHPAK archive (e.g. build/game.pak)")
     parser.add_argument("--no-fhtex", action="store_true", help="Skip pre-decoding hot PNGs to LZ4 .fhtex")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output files")

@@ -6,7 +6,6 @@ services:
     volumes:
       - ./data:/work/data:ro
       - ./build:/work/build
-
   vita:
     build:
       context: .
@@ -17,7 +16,7 @@ services:
     command: >
       bash -c "
         python3 tools/js_compile.py &&
-        cmake -B build/vita_sh -DCMAKE_TOOLCHAIN_FILE=$${VITASDK}/share/vita.toolchain.cmake -DVITA=ON -DCMAKE_BUILD_TYPE=Release &&
-        cmake --build build/vita_sh -j$$(nproc) &&
-        ls -lh build/vita_sh/FearAndHunger.vpk
+        cmake -B build/vita -DCMAKE_TOOLCHAIN_FILE=$${VITASDK}/share/vita.toolchain.cmake -DVITA=ON -DCMAKE_BUILD_TYPE=Release &&
+        cmake --build build/vita -j$$(nproc) &&
+        cp build/vita/funger.vpk build/funger.vpk && ls -lh build/funger.vpk
       "

@@ -10,4 +10,4 @@ COPY tools/bundle.py /app/bundle.py
 VOLUME ["/work/data", "/work/build"]
 
 ENTRYPOINT ["python3", "/app/bundle.py"]
-CMD ["--src", "/work/data/game/www", "--dst", "/work/build/gamedata", "--pack", "/work/build/game.pak"]
+CMD ["--src", "/work/data/game/www", "--dst", "/work/build/data", "--pack", "/work/build/game.pak"]

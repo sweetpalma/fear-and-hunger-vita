@@ -1185,7 +1185,7 @@
                 return _origSaveGlobalInfo.call(this, info);
             };
             if (typeof StorageManager !== 'undefined') {
-                // Save directly into __native.saveDir() (ux0:data/fearandhunger/saves/) instead of www/save/,
+                // Save directly into __native.saveDir() instead of www/save/,
                 // with transparent read fallback to www/save/ so existing saves remain accessible.
                 var _saveDirSlash = __native.saveDir() + '/';
                 var _legacySaveDirSlash = __native.gameDir() + '/save/';

@@ -459,7 +459,7 @@ index e22589c..10b4592 100644
    /// The current top of the exception handler stack.
    SHJmpBuf *shCurJmpBuf;
 diff --git a/include/hermes/VM/static_h.h b/include/hermes/VM/static_h.h
-index ac59cef..ff17eb5 100644
+index ac59cef..17ad96b 100644
 --- a/include/hermes/VM/static_h.h
 +++ b/include/hermes/VM/static_h.h
 @@ -441,7 +441,7 @@ SHERMES_EXPORT SHLegacyValue _sh_ljs_create_this(
@@ -471,6 +471,15 @@ index ac59cef..ff17eb5 100644
  // Use _setjmp and _longjmp outside Windows, to avoid saving and restoring the
  // signal mask, which is costly and may interfere with signal mask manipulation
  // by non-Hermes code.
+@@ -1109,7 +1109,7 @@ static inline bool _sh_ljs_strict_equal_inline(
+   // Only two strings or two bigints with different bits can still be equal.
+   // Str and BigInt are adjacent tags (asserted in _sh_ljs_strict_equal), so
+   // one range check covers both.
+-  enum HVTag tag = _sh_ljs_get_tag(a);
++  intptr_t tag = _sh_ljs_get_tag(a);
+   if (tag != _sh_ljs_get_tag(b) || (unsigned)(tag - HVTag_Str) > 1)
+     return false;
+   // Out-of-line: string/bigint deep compare.
 diff --git a/lib/InternalJavaScript/CMakeLists.txt b/lib/InternalJavaScript/CMakeLists.txt
 index 92ff02c..c21efc6 100644
 --- a/lib/InternalJavaScript/CMakeLists.txt

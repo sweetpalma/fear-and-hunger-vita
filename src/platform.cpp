@@ -242,11 +242,11 @@ void init(const std::string& game_dir_override, const std::string& pak_override)
     scePowerSetGpuClockFrequency(222);
     scePowerSetGpuXbarClockFrequency(166);
 
-    g_game_dir = game_dir_override.empty() ? "ux0:data/fearandhunger/www" : game_dir_override;
-    g_save_dir = "ux0:data/fearandhunger/save";
+    g_game_dir = game_dir_override.empty() ? "ux0:data/funger/www" : game_dir_override;
+    g_save_dir = "ux0:data/funger/save";
     g_shim_path = "app0:bootstrap.js";
-    ensure_dir("ux0:data/fearandhunger");
-    g_log_file = std::fopen("ux0:data/fearandhunger/debug.log", "w");
+    ensure_dir("ux0:data/funger");
+    g_log_file = std::fopen("ux0:data/funger/debug.log", "w");
 #else
     g_game_dir = game_dir_override.empty() ? "build/game_data" : game_dir_override;
     g_save_dir = g_game_dir + "/save";
@@ -260,7 +260,7 @@ void init(const std::string& game_dir_override, const std::string& pak_override)
     } else {
 #ifdef PLATFORM_VITA
         const char* candidates[] = {
-            "ux0:data/fearandhunger/game.pak",
+            "ux0:data/funger/game.pak",
             "app0:game.pak"
         };
         for (const char* c : candidates) {

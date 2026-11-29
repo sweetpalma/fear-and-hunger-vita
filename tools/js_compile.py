@@ -64,7 +64,7 @@ def main() -> int:
     ap.add_argument("--game-dir", default="data/game/www")
     ap.add_argument("--shim-dir", default="src/shim")
     ap.add_argument("--shermes", default=default_shermes())
-    ap.add_argument("--out-dir", default="build/aot_js")
+    ap.add_argument("--out-dir", default="build/aot")
     args = ap.parse_args()
 
     game_dir = Path(args.game_dir)

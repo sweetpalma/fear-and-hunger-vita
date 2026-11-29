@@ -26,6 +26,9 @@ All portability patches are version-controlled in [src/hermes/vita_compat/](../s
   - **Change:** Changed `_sh_ljs_get_tag` / `_sh_ljs_get_etag` return type to `intptr_t`
   - **Reason:** Prevents ARM EABI `-fshort-enums` from narrowing `enum HVTag` (`-9..-1`) to `int8_t` (which caused `ldrsb.w` to misidentify normal doubles with byte 6 `== 0xFF` as JS objects). `CMakeLists.txt` also passes `-fno-short-enums` on `aot_js`.
 - **`include/hermes/VM/static_h.h`:**
+  - **Change:** `_sh_ljs_strict_equal_inline` stores the tag in `intptr_t tag` instead of `enum HVTag tag`.
+  - **Reason:** With the getters returning `intptr_t`, the enum declaration fails in C++ ("invalid conversion from `intptr_t` to `HVTag`"). It is the only such caller.
+- **`include/hermes/VM/static_h.h` (setjmp):**
   - **Change:** Guarded `_setjmp`/`_longjmp` with `&& !defined(__vita__)`
   - **Reason:** Vita `newlib` provides standard `setjmp`/`longjmp`.
 - **`SamplingProfilerDefs.h`, `ProcessStats.cpp`:**
