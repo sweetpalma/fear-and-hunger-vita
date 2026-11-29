@@ -21,6 +21,9 @@
 int _newlib_heap_size_user = 120 * 1024 * 1024;
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 
+// Suppress vitaGL's built-in boot splashscreen (precompiled into vitasdk's libvitaGL.a)
+extern "C" void __wrap_invoke_splashscreen(void) {}
+
 // Dedicated 48 MB OS memblock pool for 4 MB-aligned Hermes HadesGC segments via --wrap=memalign/--wrap=free.
 // Completely isolated from newlib dlmalloc so Canvas2D allocations can NEVER fragment Hermes GC segments!
 namespace {
