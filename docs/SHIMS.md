@@ -1,89 +1,102 @@
-# JavaScript Shim Reference (`src/shim/`)
+# Shim Reference (Fear & Hunger Vita)
 
-*Fear & Hunger* expects a Chromium / NW.js browser environment with Canvas2D, PixiJS v4, WebAudio, and Node.js `fs`/`path`. Rather than shipping a browser engine or the 1.2 MB `pixi.js` bundle, [tools/js_compile.py](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/tools/js_compile.py) concatenates the six modular files in `src/shim/` inside a single IIFE and AOT-compiles them via `shermes` into unit #0 (`fh_00_bootstrap.c`).
-
-All shims communicate with the C++17 runtime through the JSI `global.__native` object registered in `src/hermes/bindings_*.cpp`.
-
----
+**Fear & Hunger** expects a Chromium browser environment with Canvas2D, PixiJS v4, WebAudio, and NW.JS library. A lot of things were patched in order to make it able to run on Hermes VM.
 
 ## Module Overview
 
-| Module | Role | Key Native Bridges (`__native.*`) |
-|---|---|---|
-| [01_env.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/01_env.js) | Browser globals, timers, input events, `localStorage`, Node `require()`, `XMLHttpRequest`, and compiled `Function` cache (`__fhFn`). | `log`, `error`, `now`, `saveDir`, `gameDir`, `readText`, `writeText`, `fileExists`, `mkdir`, `deleteFile` |
-| [02_canvas2d.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/02_canvas2d.js) | `HTMLCanvasElement`, `CanvasRenderingContext2D`, `CanvasGradient`, and async-backed `Image` with GC finalizer handles. | `canvasCreate`, `canvasCreateHandle`, `canvasDestroy`, `canvasResize`, `canvasLoadImageAsync`, `canvasLoadImage`, `canvasDrawImage`, `canvasFillRect`, `canvasClearRect`, `canvasFillText`, `canvasGetImageData`, `canvasPutImageData`, etc. |
-| [03_dom.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/03_dom.js) | Minimal `document` object, element factory (`createElement`), `<script>` loader (`appendChild`), and `document.currentScript` / `getElementsByTagName('script')` tracking. | `fileExists`, `evalScript` |
-| [04_pixi.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/04_pixi.js) | Lightweight native-backed PixiJS v4 replacement (`Container`, `Sprite`, `TilingSprite`, `Graphics`, `Texture`, `BaseTexture`, `RenderTexture`, `Filter` stubs) and recursive scene-graph renderer (`NativeRenderer`). | `renderBegin`, `renderEnd`, `renderDraw`, `renderRect`, `renderTilemap`, `renderLightmap`, `tilemapSetFlags`, `canvasDestroy` |
-| [05_mv_patches.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/05_mv_patches.js) | Early `rpg_core.js` hooks (`__patchRpgCore`): forces Canvas renderer path, stubs video playback, and replaces `WebAudio` with native `stb_vorbis` / SDL2 audio. | `audioLoad`, `audioPlay`, `audioStop`, `audioPos`, `audioUpdate` |
-| [06_runtime_loop.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/06_runtime_loop.js) | Post-plugin `window.onload` hook (`__triggerOnload`) and per-frame tick (`__tickFrame`): lazy DB/map-script loaders, deterministic scene teardown + smart GC, GPU `Tilemap` & `TerraxLighting` bridges, GPU-scaled `Window._refreshBack`, A* guard-chase spatial hash, `Bitmap` zero-duplication overrides, plain-JSON saves, Vita performance patches, and profilers. | `readText`, `fileExists`, `now`, `gc`, `memUsageMB`, `canvasStats`, `canvasDestroy`, `canvasAdjustTone`, `tilemapSetData`, `tilemapSetFlags`, `renderLightmap` |
-
----
+ - **[01_env.js](../src/shim/01_env.js):**
+   - **Role:** Browser globals, timers, input events, `localStorage`, Node `require()`, `XMLHttpRequest`, and compiled `Function` cache (`__fhFn`).
+   - **Key Native Bridges (`__native.*`):** `log`, `error`, `now`, `saveDir`, `gameDir`, `readText`, `writeText`, `fileExists`, `mkdir`, `deleteFile`
+ - **[02_canvas2d.js](../src/shim/02_canvas2d.js):**
+   - **Role:** `HTMLCanvasElement`, `CanvasRenderingContext2D`, `CanvasGradient`, and async-backed `Image` with GC finalizer handles.
+   - **Key Native Bridges (`__native.*`):** `canvasCreate`, `canvasCreateHandle`, `canvasDestroy`, `canvasResize`, `canvasLoadImageAsync`, `canvasLoadImage`, `canvasDrawImage`, `canvasFillRect`, `canvasClearRect`, `canvasFillText`, `canvasGetImageData`, `canvasPutImageData`, etc.
+ - **[03_dom.js](../src/shim/03_dom.js):**
+   - **Role:** Minimal `document` object, element factory (`createElement`), `<script>` loader (`appendChild`), and `document.currentScript` / `getElementsByTagName('script')` tracking.
+   - **Key Native Bridges (`__native.*`):** `fileExists`, `evalScript`
+ - **[04_pixi.js](../src/shim/04_pixi.js):**
+   - **Role:** Lightweight native-backed PixiJS v4 replacement (`Container`, `Sprite`, `TilingSprite`, `Graphics`, `Texture`, `BaseTexture`, `RenderTexture`, `Filter` stubs) and recursive scene-graph renderer (`NativeRenderer`).
+   - **Key Native Bridges (`__native.*`):** `renderBegin`, `renderEnd`, `renderDraw`, `renderRect`, `renderTilemap`, `renderLightmap`, `tilemapSetFlags`, `canvasDestroy`
+ - **[05_mv_patches.js](../src/shim/05_mv_patches.js):**
+   - **Role:** Early `rpg_core.js` hooks (`__patchRpgCore`): forces Canvas renderer path, stubs video playback, and replaces `WebAudio` with native `stb_vorbis` / SDL2 audio.
+   - **Key Native Bridges (`__native.*`):** `audioLoad`, `audioPlay`, `audioStop`, `audioPos`, `audioUpdate`
+ - **[06_runtime_loop.js](../src/shim/06_runtime_loop.js):**
+   - **Role:** Post-plugin `window.onload` hook (`__triggerOnload`) and per-frame tick (`__tickFrame`): lazy DB/map-script loaders, deterministic scene teardown + smart GC, GPU `Tilemap` & `TerraxLighting` bridges, GPU-scaled `Window._refreshBack`, A* guard-chase spatial hash, `Bitmap` zero-duplication overrides, plain-JSON saves, Vita performance patches, and profilers.
+   - **Key Native Bridges (`__native.*`):** `readText`, `fileExists`, `now`, `gc`, `memUsageMB`, `canvasStats`, `canvasDestroy`, `canvasAdjustTone`, `tilemapSetData`, `tilemapSetFlags`, `renderLightmap`
 
 ## Detailed Module Breakdown
 
-### 1. [01_env.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/01_env.js) — Environment, I/O & Events
-- **Window globals:** Sets `window = self = global`, `innerWidth = 816`, `innerHeight = 624`, `devicePixelRatio = 1`, `navigator`, `location`, and stubs (`alert`, `focus`, `close`, `FPSMeter`, `makeVideoPlayableInline`).
-- **Compiled Function Cache (`__fhFn`) & `global.eval` Literal Fast-Path:** Memoizes `new Function(paramsKey, body)` calls generated by [tools/js_patch.py](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/tools/js_patch.py) (up to 2,048 entries before clearing) so repeated event scripts and damage formulas are never re-parsed; `global.eval` also short-circuits literal strings (`true`/`false`/`null`/`undefined`/numbers) in O(1) without invoking the Hermes bytecode compiler.
-- **Timers & RAF:** Implements `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `requestAnimationFrame`, and `performance.now()` backed by `__native.now()` and drained every frame by `__tickFrame`.
-- **Input Dispatch:** Exposes `__dispatchKey(isDown, keyCode)` and `__dispatchPointer(type, x, y)` called from C++ (`src/main.cpp`) to emit standard `keydown`/`keyup`/pointer events.
-- **Persistence:**
-  - `localStorage` backed by `<saveDir>/localstorage.json`.
-  - Minimal Node `require()` supporting `fs` (`existsSync`, `mkdirSync`, `readFileSync`, `writeFileSync`, `unlinkSync`), `path` (`dirname`, `join`), and a no-op `nw.gui` stub.
-- **`XMLHttpRequest`:** Reads local/packed files asynchronously via `setTimeout(..., 0)` + `__native.readText(url)` (transparently served from `game.pak`).
+### [01_env.js](../src/shim/01_env.js)
 
-### 2. [02_canvas2d.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/02_canvas2d.js) — Canvas2D & Async `Image`
-- **`HTMLCanvasElement` & `CanvasRenderingContext2D`:** Wraps a native `Canvas2D` surface (`_id`) and attaches a JSI `HostObject` finalizer handle (`_gcHandle = __native.canvasCreateHandle(id)`) so unreferenced canvases are freed automatically by Hermes GC.
-- **Supported 2D Context API:** State properties (`fillStyle`, `strokeStyle`, `globalAlpha`, `lineWidth`, `font`, `textAlign`, `textBaseline`, `globalCompositeOperation`), `save`/`restore`, `clearRect`, `fillRect`, `strokeRect`, linear/radial `CanvasGradient`, `arc`/`rect`/`fill`, `measureText`/`fillText`/`strokeText`, `drawImage` (3-, 5-, and 9-arg forms), and `getImageData`/`putImageData`.
-- **Async `Image` Loading:** Setting `img.src = url` submits a background decode job via `__native.canvasLoadImageAsync(url)` (2-thread `ImageLoader` pool in C++). Completed jobs invoke `global.__onImageLoaded(reqId, id, w, h)` at the start of the next frame, attaching `_gcHandle` and firing `load` (or `error` if `id == 0`).
+ - **Window globals:** Sets `window = self = global`, `innerWidth = 816`, `innerHeight = 624`, `devicePixelRatio = 1`, `navigator`, `location`, and stubs (`alert`, `focus`, `close`, `FPSMeter`, `makeVideoPlayableInline`).
+ - **Compiled Function Cache (`__fhFn`) & `global.eval` Fast Path:** Memoizes `new Function(paramsKey, body)` calls generated by [patch tool](../tools/js_patch.py) (up to 2,048 entries before clearing) so repeated event scripts and damage formulas are never re-parsed.
+ - **Timers & RAF:** Implements `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `requestAnimationFrame`, and `performance.now()` backed by `__native.now()` and drained every frame by `__tickFrame`.
+ - **Input Dispatch:** Exposes `__dispatchKey(isDown, keyCode)` and `__dispatchPointer(type, x, y)` called from C++ (`src/main.cpp`) to emit standard `keydown`/`keyup`/pointer events.
+ - **Persistence:** Minimal Node `require()` supporting `fs` (`existsSync`, `mkdirSync`, `readFileSync`, `writeFileSync`, `unlinkSync`), `path` (`dirname`, `join`), and a no-op `nw.gui` stub.
+ - **`XMLHttpRequest`:** Reads packed files asynchronously via `setTimeout(..., 0)` + `__native.readText(url)` (transparently served from `game.pak`).
 
-### 3. [03_dom.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/03_dom.js) — Minimal DOM & Script Loader
-- **`document.createElement(tag)`:** Returns a real `HTMLCanvasElement` for `'canvas'` and a lightweight element stub for all other tags (`script`, `div`, `audio`, `video`, etc.).
-- **Dynamic `<script>` Execution:** `appendChild` intercepts `<script src="...">` elements, updates `document.currentScript` (required by `VE_BasicModule` and plugin discovery), checks `__native.fileExists(src)`, and invokes `__native.evalScript(src)` (which dispatches to the AOT-compiled `SHUnit`).
-- **Script Discovery:** Tracks all appended `<script>` elements so `document.getElementsByTagName('script')` returns the loaded script list.
+### [02_canvas2d.js](../src/shim/02_canvas2d.js)
 
-### 4. [04_pixi.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/04_pixi.js) — Native PIXI v4 Scene Graph
+ - **`HTMLCanvasElement` & `CanvasRenderingContext2D`:** Wraps a native `Canvas2D` surface (`_id`) and attaches a JSI `HostObject` finalizer handle (`_gcHandle = __native.canvasCreateHandle(id)`) so unreferenced canvases are freed automatically by Hermes GC.
+ - **Supported 2D Context API:** State properties (`fillStyle`, `strokeStyle`, `globalAlpha`, `lineWidth`, `font`, `textAlign`, `textBaseline`, `globalCompositeOperation`), `save`/`restore`, `clearRect`, `fillRect`, `strokeRect`, linear/radial `CanvasGradient`, `arc`/`rect`/`fill`, `measureText`/`fillText`/`strokeText`, `drawImage` (3-, 5-, and 9-arg forms), and `getImageData`/`putImageData`.
+ - **Async `Image` Loading:** Setting `img.src = url` submits a background decode job via `__native.canvasLoadImageAsync(url)` (2-thread `ImageLoader` pool in C++). Completed jobs invoke `global.__onImageLoaded(reqId, id, w, h)` at the start of the next frame, attaching `_gcHandle` and firing `load` (or `error` if `id == 0`).
+
+ ### [03_dom.js](../src/shim/03_dom.js)
+ 
+ - **`document.createElement(tag)`:** Returns a real `HTMLCanvasElement` for `'canvas'` and a lightweight element stub for all other tags (`script`, `div`, `audio`, `video`, etc.).
+ - **Dynamic `<script>` Execution:** `appendChild` intercepts `<script src="...">` elements, updates `document.currentScript` (required by `VE_BasicModule` and plugin discovery), checks `__native.fileExists(src)`, and invokes `__native.evalScript(src)` (which dispatches to the AOT-compiled `SHUnit`).
+ - **Script Discovery:** Tracks all appended `<script>` elements so `document.getElementsByTagName('script')` returns the loaded script list.
+
+### 4. [04_pixi.js](../src/shim/04_pixi.js)
+
 Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~410-line scene graph that renders directly through C++ SDL2/vitaGL:
-- **Core Primitives:** `Point`, `ObservablePoint`, `Rectangle`, `BaseTexture` (with native `canvasDestroy` on `.destroy()`), `Texture`, `RenderTexture`, `Container`, `Sprite`, `TilingSprite`, `Graphics`, `Filter` / `ColorMatrixFilter` stubs, and `PIXI.tilemap` container stubs.
-- **`NativeRenderer.prototype.render(stage)`:**
-  1. Calls `stage.updateTransform()`.
-  2. Calls `__native.renderBegin()`.
-  3. Recursively walks the scene tree (`_renderNode`), skipping invisible nodes, closed `Window`s (`openness <= 0`), zero-scale or zero-alpha subtrees, and off-screen sprites (viewport-culled against `[-64..880, -64..688]`).
-  4. Dispatches GPU `Tilemap` layers (`_gpuTileLayer`) to `__native.renderTilemap`, GPU `TerraxLighting` layers (`_gpuLightmask`) to `_renderGpuLights()` → `__native.renderLightmap`, `PIXI.Graphics` fills (e.g. screen fade) to `__native.renderRect`, and `Sprite`/`TilingSprite` draws to `__native.renderDraw`.
-  5. Calls `__native.renderEnd()` and logs a 60-frame `RenProf` breakdown (`xform`, `begin`, `walk+draw`, `present`, `draws/f`).
 
-### 5. [05_mv_patches.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/05_mv_patches.js) — `rpg_core.js` & `WebAudio` Hooks
+ - **Core Primitives:** `Point`, `ObservablePoint`, `Rectangle`, `BaseTexture` (with native `canvasDestroy` on `.destroy()`), `Texture`, `RenderTexture`, `Container`, `Sprite`, `TilingSprite`, `Graphics`, `Filter` / `ColorMatrixFilter` stubs, and `PIXI.tilemap` container stubs.
+ - **`NativeRenderer.prototype.render(stage)`:**
+   - Calls `stage.updateTransform()`.
+   - Calls `__native.renderBegin()`.
+   - Recursively walks the scene tree (`_renderNode`), skipping invisible nodes, closed `Window`s (`openness <= 0`), zero-scale or zero-alpha subtrees, and off-screen sprites (viewport-culled against `[-64..880, -64..688]`).
+   - Dispatches GPU `Tilemap` layers (`_gpuTileLayer`) to `__native.renderTilemap`, GPU `TerraxLighting` layers (`_gpuLightmask`) to `_renderGpuLights()` → `__native.renderLightmap`, `PIXI.Graphics` fills (e.g. screen fade) to `__native.renderRect`, and `Sprite`/`TilingSprite` draws to `__native.renderDraw`.
+   - Calls `__native.renderEnd()` and logs a 60-frame `RenProf` breakdown (`xform`, `begin`, `walk+draw`, `present`, `draws/f`).
+
+### [05_mv_patches.js](../src/shim/05_mv_patches.js)
+
 Invoked via `window.__patchRpgCore()` immediately after `rpg_core.js` executes:
+
 - **`Graphics` Overrides:** Forces Canvas renderer mode (`isWebGL = false`, `_createRenderer` creates `PIXI.CanvasRenderer`), marks fonts immediately loaded (`isFontLoaded = true`), logs `Graphics.printError` to `debug.log`, and stubs `playVideo`/`isVideoPlaying` (skips `movies/intro.webm`).
 - **`WebAudio` Replacement:** Routes `WebAudio` instances directly to C++ `AudioEngine` via `__native.audioLoad`, `audioPlay`, `audioStop`, `audioPos`, and `audioUpdate` (with live `volume`, `pitch`, and `pan` setters).
 
-### 6. [06_runtime_loop.js](file:///Users/palma/Documents/GitHub/personal/fear-and-hunger/src/shim/06_runtime_loop.js) — Runtime Loop, Memory & Vita Optimizations
+### [06_runtime_loop.js](../src/shim/06_runtime_loop.js)
+
 Runs `window.__triggerOnload()` once all 46 plugins have loaded, and drives each frame via `global.__tickFrame(nowMs)`:
 
 #### Lazy Data & Save Optimizations
-- **`DataManager.loadDataFile`:** Intercepts `Troops.json` (served via ES6 `Proxy` from `data/troops/<id>.json`, LRU cap 8) and `CommonEvents.json` (lazy `.list` getters from `data/common_events/<id>.json`, LRU cap 128).
-- **`DataManager.loadMapData`:** Caches the last 4 parsed `$dataMap` objects and attaches lazy `.list` getters for split `data/map_scripts/<MapXXX>/<eventId>.json` event command lists (LRU cap 96).
-- **`DataManager.loadGlobalInfo` & `StorageManager`:** Caches `global.rpgsave` in memory and writes plain UTF-8 JSON saves (instead of `LZString.compressToBase64()`, which exhausts Hermes's HiddenClass/SymbolID table), while transparently decompressing legacy LZString saves on read.
+
+ - **`DataManager.loadDataFile`:** Intercepts `Troops.json` (served via ES6 `Proxy` from `data/troops/<id>.json`, LRU cap 8) and `CommonEvents.json` (lazy `.list` getters from `data/common_events/<id>.json`, LRU cap 128).
+ - **`DataManager.loadMapData`:** Caches the last 4 parsed `$dataMap` objects and attaches lazy `.list` getters for split `data/map_scripts/<MapXXX>/<eventId>.json` event command lists (LRU cap 96).
+ - **`DataManager.loadGlobalInfo` & `StorageManager`:** Caches `global.rpgsave` in memory and writes plain UTF-8 JSON saves (instead of `LZString.compressToBase64()`, which exhausts Hermes's HiddenClass/SymbolID table), while transparently decompressing legacy LZString saves on read.
 
 #### Deterministic Memory & `Bitmap` Patches
-- **`SceneManager.changeScene`:** Deterministically destroys outgoing `Window` mutable bitmaps (`_windowBackSprite`, `_windowFrameSprite`, `_contents`), trims `ImageCache` LRU (keeping `img/system/` and the 8 most recent tilesets), and runs smart conditional `__native.gc()` (skipped on `Scene_Boot` and lightweight UI/map transitions unless entering `Scene_Battle` or memory exceeds `28 MB` JS / `44–52 MB` Canvases).
-- **GPU-Scaled `Window._refreshBack`:** Replaces software tiling of `Window.png` backgrounds with a GPU-scaled `Sprite` referencing `this._windowskin` (`0,0,96,96`), eliminating ~10–15 MB of mutable Canvas2D RAM in battle and speeding up menu/battle creation by `10×`.
-- **`ImageCache.limit`:** Capped at `6 MPix`.
-- **`Bitmap` Zero-Duplication Overrides:**
-  - `width` / `height` getters avoid forcing `_createCanvas()` on deferred bitmaps.
-  - `blt` and `bltImage` draw directly from `source.__canvas || source._image` instead of triggering `source._canvas`.
-  - `adjustTone` executes in-place in C++ via `__native.canvasAdjustTone`.
-  - `_createCanvas` destroys `this._image` immediately after copying (only when `this._image._id` is non-zero) and updates `this.__baseTexture` in place so existing `Sprite` references stay valid.
-  - `blur` is stubbed to a no-op (skips expensive 816×624 software Gaussian blur on menu snapshots).
+
+ - **`SceneManager.changeScene`:** Deterministically destroys outgoing `Window` mutable bitmaps (`_windowBackSprite`, `_windowFrameSprite`, `_contents`), trims `ImageCache` LRU (keeping `img/system/` and the 8 most recent tilesets), and runs smart conditional `__native.gc()` (skipped on `Scene_Boot` and lightweight UI/map transitions unless entering `Scene_Battle` or memory exceeds `28 MB` JS / `44–52 MB` Canvases).
+ - **GPU `Window._refreshBack`:** Replaces software tiling of `Window.png` backgrounds with a GPU-scaled `Sprite` referencing `this._windowskin` (`0,0,96,96`), eliminating ~10–15 MB of mutable Canvas2D RAM in battle and speeding up menu/battle creation by `10×`.
+ - **`ImageCache.limit`:** Capped at `6 MPix`.
+ - **`Bitmap` Zero-Duplication Overrides:**
+   - `width` / `height` getters avoid forcing `_createCanvas()` on deferred bitmaps.
+   - `blt` and `bltImage` draw directly from `source.__canvas || source._image` instead of triggering `source._canvas`.
+   - `adjustTone` executes in-place in C++ via `__native.canvasAdjustTone`.
+   - `_createCanvas` destroys `this._image` immediately after copying (only when `this._image._id` is non-zero) and updates `this.__baseTexture` in place so existing `Sprite` references stay valid.
+   - `blur` is stubbed to a no-op (skips expensive 816×624 software Gaussian blur on menu snapshots).
 
 #### Gameplay, Rendering & Performance Patches
-- **Direct GPU `Tilemap`:** Overrides `Tilemap._createLayers`, `setData`, `updateTransform`, `_paintAllTiles`, and `_updateLayerPositions` to hand map data and tile flags directly to `src/tilemap_renderer.cpp`. Throttles `Tilemap._sortChildren` to every 8th frame.
-- **Native GPU `TerraxLighting`:** Replaces `Spriteset_Map.prototype.createLightmask` with a lightweight `_gpuLightmask` container that scans map event notes (`light`, `fire`, `flashlight`, `daynight`) once per map and feeds active player/torch lights (with flicker, light IDs, and kill switches) to `__native.renderLightmap()` (`< 1 ms/frame`). Also restores clean `Game_CharacterBase.prototype.updateMove` without `TerraxLighting.js`'s per-frame `note.split(" ")`.
-- **Guard-Chase A\* Pathfinding Fix (`YEP_EventChasePlayer`):** Wraps `Game_Character.prototype.findDirectionTo` to build a 1-shot O(1) spatial hash (`_fastOcc`) consumed by `Game_Map.prototype.eventsXyNt()`, caps `Game_Event.prototype.searchLimit` to `8`, and adds a short `_stopCount` cooldown when a chasing guard is blocked.
-- **Incremental `Game_Map.refresh()`:** Skips no-op `Game_Switches` / `Game_Variables` writes and tracks switch/variable dependency maps in closure variables (never serialized into saves) so only affected events refresh.
-- **Event & Sprite Culling:**
-  - Lazy `Sprite_Picture` creation on-demand in `Spriteset_Base` (using `global.Graphics`, not shadowed `PIXI.Graphics` from `04_pixi.js`) + empty-picture fast-path.
-  - Viewport culling, invisible-event fast-skip, inline `screenX`/`screenY` on non-looping maps, and 30/15 Hz stationary throttling for `Sprite_Character`.
-  - Short-circuited `YEP_EventChasePlayer` (`updateSelfMovement`/`updateAlert`) on inert fixed events, plus distance-based & staggered throttling in `Game_Map.updateEvents` (full rate for moving/chasing/autorun events and parallel `DASH` common event #88).
-- **1.0× Real-Time Movement Scaling:** `SceneManager.updateMain` tracks smoothed `dt` (`_vitaSpeedScale`, clamped `1.0–2.2×`) and scales `Game_CharacterBase.distancePerFrame`, `animationWait`, and `Scene_Base.fadeSpeed`.
-- **Heavy Plugin Disables:** Skips `YEP_KeyboardConfig` boot-time scan (`DataManager.processKeyConfigCommentTags`), disables `MrTS_DarkRoomCovers`, `VE_FogAndOverlay`, and `FilterController.updateTKMfilters` while keeping plugin commands/variables intact.
-- **Diagnostics & Shortcuts:** Logs 60-frame `Perf` (with `[WAITING: ...]` image load diagnostics), `[BootProf]`, `[SceneProf]`, `SMProf`, and `SceneManager.goto` heap/canvas stats; binds Vita `Select` / desktop `F5` (`keyCode 116`) to open `Scene_Save`.
+
+ - **Direct GPU Tile Maps:** Overrides `Tilemap._createLayers`, `setData`, `updateTransform`, `_paintAllTiles`, and `_updateLayerPositions` to hand map data and tile flags directly to `src/tilemap_renderer.cpp`. Throttles `Tilemap._sortChildren` to every 8th frame.
+ - **Native GPU Lighting:** Replaces `Spriteset_Map.prototype.createLightmask` with a lightweight `_gpuLightmask` container that scans map event notes (`light`, `fire`, `flashlight`, `daynight`) once per map and feeds active player/torch lights (with flicker, light IDs, and kill switches) to `__native.renderLightmap()` (`< 1 ms/frame`). Also restores clean `Game_CharacterBase.prototype.updateMove` without `TerraxLighting.js`'s per-frame `note.split(" ")`.
+ - **Guard Pathfinding Fix:** Wraps `Game_Character.prototype.findDirectionTo` to build a 1-shot O(1) spatial hash (`_fastOcc`) consumed by `Game_Map.prototype.eventsXyNt()`, caps `Game_Event.prototype.searchLimit` to `8`, and adds a short `_stopCount` cooldown when a chasing guard is blocked.
+ - **Incremental Map Refresh`:** Skips no-op `Game_Switches` / `Game_Variables` writes and tracks dependency maps in closure variables (never serialized into saves) so only affected events refresh.
+ - **Event & Sprite Culling:**
+   - Lazy `Sprite_Picture` creation on-demand in `Spriteset_Base` (using `global.Graphics`, not shadowed `PIXI.Graphics` from `04_pixi.js`) + empty-picture fast-path.
+   - Viewport culling, invisible-event fast-skip, inline `screenX`/`screenY` on non-looping maps, and 30/15 Hz stationary throttling for `Sprite_Character`.
+   - Short-circuited `YEP_EventChasePlayer` (`updateSelfMovement`/`updateAlert`) on inert fixed events, plus distance-based & staggered throttling in `Game_Map.updateEvents` (full rate for moving/chasing/autorun events and parallel `DASH` common event #88).
+ - **Realtime Movement Scaling:** `SceneManager.updateMain` tracks smoothed delta time (`_vitaSpeedScale`, clamped `1.0–2.2×`) and scales `Game_CharacterBase.distancePerFrame`, `animationWait`, and `Scene_Base.fadeSpeed`.
+ - **Heavy Plugin Disables:** Skips `YEP_KeyboardConfig` boot-time scan (`DataManager.processKeyConfigCommentTags`), disables `MrTS_DarkRoomCovers`, `VE_FogAndOverlay`, and `FilterController.updateTKMfilters` while keeping plugin commands/variables intact.
+ - **Diagnostics & Shortcuts:** Logs 60-frame `Perf` (with `[WAITING: ...]` image load diagnostics), `[BootProf]`, `[SceneProf]`, `SMProf`, and `SceneManager.goto` heap/canvas stats; binds Vita `Select` / desktop `F5` (`keyCode 116`) to open `Scene_Save`.
