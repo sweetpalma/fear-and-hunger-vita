@@ -41,6 +41,11 @@ void install_audio_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* se
         if (count < 1) return jsi::Value(0.0);
         return jsi::Value(self->audio().get_position(to_i32(rt, args[0])));
     });
+
+    bind_fn(rt, native, "audioIsPlaying", 1, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 1) return jsi::Value(false);
+        return jsi::Value(self->audio().is_playing(to_i32(rt, args[0])));
+    });
 }
 
 } // namespace fh_jsi

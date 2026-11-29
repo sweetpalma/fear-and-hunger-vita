@@ -72,7 +72,7 @@ private:
     uint64_t frame_num_ = 0;
     size_t vram_bytes_ = 0;
 #ifdef PLATFORM_VITA
-    static constexpr size_t kMaxVramBytes = 24 * 1024 * 1024; // 24 MB budget (safe for vitaGL + streaming shadow buffers)
+    static constexpr size_t kMaxVramBytes = 18 * 1024 * 1024; // 18 MB budget (leaves headroom for vitaGL + audio in Scene_Battle)
 #else
     static constexpr size_t kMaxVramBytes = 64 * 1024 * 1024;
 #endif

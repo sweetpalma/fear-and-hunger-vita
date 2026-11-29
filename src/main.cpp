@@ -200,12 +200,7 @@ int main(int argc, char** argv) {
     double t_ren = platform::now_ms();
 
     AudioEngine audio;
-#ifdef PLATFORM_VITA
-    // Temporarily disable audio on PS Vita to isolate graphics/gameplay first
-    audio.init(true);
-#else
     audio.init(headless);
-#endif
     double t_aud = platform::now_ms();
 
     JsRuntime js(renderer, audio);

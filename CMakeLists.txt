@@ -50,10 +50,10 @@ if(VITA)
     target_compile_options(aot_js PRIVATE -ffunction-sections -fdata-sections -fno-short-enums)
 endif()
 
-# --- stb_vorbis (compiled as C to avoid C++ warnings) ---
+# --- stb_vorbis (compiled as C with -O2 for fast Vita ARM decoding) ---
 add_library(stb_vorbis STATIC src/vendor/stb/stb_vorbis.c)
 target_include_directories(stb_vorbis PUBLIC src/vendor/stb)
-target_compile_options(stb_vorbis PRIVATE -w)
+target_compile_options(stb_vorbis PRIVATE -O2 -w)
 
 # --- Main runtime ---
 add_executable(fear_and_hunger

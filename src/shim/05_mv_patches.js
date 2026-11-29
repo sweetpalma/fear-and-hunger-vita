@@ -37,7 +37,15 @@
             };
             WebAudio.prototype.isReady = function() { return true; };
             WebAudio.prototype.isError = function() { return false; };
-            WebAudio.prototype.isPlaying = function() { return this._playing; };
+            WebAudio.prototype.isPlaying = function() {
+                if (!this._playing) return false;
+                if (this._soundId && typeof __native.audioIsPlaying === 'function') {
+                    if (!__native.audioIsPlaying(this._soundId)) {
+                        this._playing = false;
+                    }
+                }
+                return this._playing;
+            };
             WebAudio.prototype.play = function(loop, offset) {
                 this._playing = true;
                 if (this._soundId) {
