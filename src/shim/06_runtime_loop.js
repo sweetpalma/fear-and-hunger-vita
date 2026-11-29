@@ -1192,6 +1192,12 @@
             }
         });
 
+        // Native GPU Sprite blendColor/colorTone (replaces slow software _executeTint & _tinter Canvas2D
+        // allocations in Scene_Battle; fixes white-rectangle limb flash and saves battle RAM/VRAM!)
+        if (typeof global.Sprite === 'function' && global.Sprite.prototype._needsTint) {
+            global.Sprite.prototype._needsTint = function() { return false; };
+        }
+
         // --- GPU-scaled Window._refreshBack (0 bytes mutable Canvas2D RAM, ~0.1ms vs 700-3300ms!) ---
         if (typeof global.Window === 'function' && global.Window.prototype._refreshBack) {
             global.Window.prototype._refreshBack = function() {

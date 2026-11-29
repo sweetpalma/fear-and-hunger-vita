@@ -349,14 +349,37 @@
                 var absW = dw < 0 ? -dw : dw;
                 var absH = dh < 0 ? -dh : dh;
                 if (rx + absW >= -64 && rx <= 880 && ry + absH >= -64 && ry <= 688) {
+                    var tint = node.tint === undefined ? 0xFFFFFF : node.tint;
+                    var tone = node._colorTone;
+                    if (tone && (tone[0] < 0 || tone[1] < 0 || tone[2] < 0)) {
+                        var tr = Math.max(0, Math.min(255, ((tint >> 16) & 255) + tone[0]));
+                        var tg = Math.max(0, Math.min(255, ((tint >> 8) & 255) + tone[1]));
+                        var tb = Math.max(0, Math.min(255, (tint & 255) + tone[2]));
+                        tint = (tr << 16) | (tg << 8) | tb;
+                    }
                     _renderDrawCount++;
                     __native.renderDraw(
                         src2._id, fr2.x, fr2.y, fr2.width, fr2.height,
                         rx, ry, dw, dh,
                         curAlpha, node.rotation || 0, ax, ay,
-                        node.tint === undefined ? 0xFFFFFF : node.tint,
+                        tint,
                         node.blendMode || 0
                     );
+                    var bc = node._blendColor;
+                    if (bc && bc[3] > 2) {
+                        var bcAlpha = curAlpha * (bc[3] / 255);
+                        if (bcAlpha > 0.004) {
+                            var bcTint = ((bc[0] & 255) << 16) | ((bc[1] & 255) << 8) | (bc[2] & 255);
+                            _renderDrawCount++;
+                            __native.renderDraw(
+                                src2._id, fr2.x, fr2.y, fr2.width, fr2.height,
+                                rx, ry, dw, dh,
+                                bcAlpha, node.rotation || 0, ax, ay,
+                                bcTint,
+                                1 // SDL_BLENDMODE_ADD: silhouette flash with zero bounding box
+                            );
+                        }
+                    }
                 }
             }
         }
