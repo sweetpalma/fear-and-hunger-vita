@@ -1035,9 +1035,26 @@
                 return _origSaveGlobalInfo.call(this, info);
             };
             if (typeof StorageManager !== 'undefined') {
-                // Write plain UTF-8 JSON for local saves instead of LZString.compressToBase64():
-                // LZString.compress() inserts ~100,000+ dynamic keys into a plain {} object,
-                // exhausting Hermes's HiddenClass/SymbolID table (GCBase::oom) on Vita!
+                // Save directly into __native.saveDir() (ux0:data/fearandhunger/saves/) instead of www/save/,
+                // with transparent read fallback to www/save/ so existing saves remain accessible.
+                var _saveDirSlash = __native.saveDir() + '/';
+                var _legacySaveDirSlash = __native.gameDir() + '/save/';
+                StorageManager.localFileDirectoryPath = function() {
+                    return _saveDirSlash;
+                };
+                function _saveFileName(savefileId) {
+                    if (savefileId < 0) return 'config.rpgsave';
+                    if (savefileId === 0) return 'global.rpgsave';
+                    return 'file' + savefileId + '.rpgsave';
+                }
+                StorageManager.localFileExists = function(savefileId) {
+                    var fs = require('fs');
+                    var name = _saveFileName(savefileId);
+                    if (fs.existsSync(_saveDirSlash + name)) return true;
+                    return _legacySaveDirSlash !== _saveDirSlash && fs.existsSync(_legacySaveDirSlash + name);
+                };
+                // Write plain UTF-8 JSON for local saves, backups, and restores instead of LZString.compressToBase64():
+                // LZString.compress() takes 2-5s on Vita ARM and inserts ~100,000+ dynamic keys into a plain {} object!
                 // On load, transparently support both plain JSON and legacy LZString .rpgsave files.
                 StorageManager.saveToLocalFile = function(savefileId, json) {
                     var fs = require('fs');
@@ -1048,10 +1065,38 @@
                     }
                     fs.writeFileSync(filePath, json);
                 };
-                StorageManager.loadFromLocalFile = function(savefileId) {
+                StorageManager.backup = function(savefileId) {
+                    if (!this.isLocalMode()) return;
+                    var fs = require('fs');
+                    var srcPath = this.localFilePath(savefileId);
+                    if (!fs.existsSync(srcPath)) return;
+                    var raw = fs.readFileSync(srcPath, { encoding: 'utf8' });
+                    if (raw) {
+                        var dirPath = this.localFileDirectoryPath();
+                        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath);
+                        fs.writeFileSync(srcPath + '.bak', raw);
+                    }
+                };
+                StorageManager.restoreBackup = function(savefileId) {
+                    if (!this.isLocalMode() || !this.backupExists(savefileId)) return;
                     var fs = require('fs');
                     var filePath = this.localFilePath(savefileId);
-                    if (!fs.existsSync(filePath)) return null;
+                    var bakPath = filePath + '.bak';
+                    var raw = fs.readFileSync(bakPath, { encoding: 'utf8' });
+                    if (raw) fs.writeFileSync(filePath, raw);
+                    fs.unlinkSync(bakPath);
+                };
+                StorageManager.loadFromLocalFile = function(savefileId) {
+                    var fs = require('fs');
+                    var name = _saveFileName(savefileId);
+                    var filePath = _saveDirSlash + name;
+                    if (!fs.existsSync(filePath)) {
+                        if (_legacySaveDirSlash !== _saveDirSlash && fs.existsSync(_legacySaveDirSlash + name)) {
+                            filePath = _legacySaveDirSlash + name;
+                        } else {
+                            return null;
+                        }
+                    }
                     var data = fs.readFileSync(filePath, { encoding: 'utf8' });
                     if (!data) return null;
                     var c0 = data.charAt(0);
@@ -1076,6 +1121,126 @@
                     };
                 }
             }
+        }
+
+        // Fast JsonEx._encode / _decode / _cleanMetadata (100% compatible with MV .rpgsave format;
+        // avoids RegExp, Object.keys().forEach(), and primitive recursion across 3,500+ switches/variables!)
+        if (typeof global.JsonEx === 'function' || typeof global.JsonEx === 'object') {
+            var JEx = global.JsonEx;
+            JEx._encode = function(value, circular, depth) {
+                if (!value || typeof value !== 'object') return value;
+                depth = (depth || 0) + 1;
+                if (depth >= this.maxDepth) throw new Error('Object too deep');
+                if (Array.isArray(value)) {
+                    value['@c'] = JEx._generateId();
+                    for (var i = 0, len = value.length; i < len; i++) {
+                        var v = value[i];
+                        if (!v || typeof v !== 'object') continue;
+                        if (v['@c']) {
+                            circular.push([i, value, v]);
+                            value[i] = { '@r': v['@c'] };
+                        } else {
+                            var enc = this._encode(v, circular, depth);
+                            if (Array.isArray(enc)) {
+                                circular.push([i, value, enc]);
+                                value[i] = { '@c': enc['@c'], '@a': enc };
+                            } else {
+                                value[i] = enc;
+                            }
+                        }
+                    }
+                    return value;
+                }
+                var ctor = value.constructor;
+                var cname = (ctor && ctor.name) ? ctor.name : this._getConstructorName(value);
+                if (cname === 'Date' || cname === 'RegExp') return value;
+                value['@c'] = JEx._generateId();
+                if (cname && cname !== 'Object') {
+                    value['@'] = cname;
+                }
+                for (var key in value) {
+                    if (!value.hasOwnProperty(key)) continue;
+                    if (key.charCodeAt(0) === 64 && key.length >= 2) continue;
+                    var kv = value[key];
+                    if (!kv || typeof kv !== 'object') continue;
+                    if (kv['@c']) {
+                        circular.push([key, value, kv]);
+                        value[key] = { '@r': kv['@c'] };
+                    } else {
+                        var kenc = this._encode(kv, circular, depth);
+                        if (Array.isArray(kenc)) {
+                            circular.push([key, value, kenc]);
+                            value[key] = { '@c': kenc['@c'], '@a': kenc };
+                        } else {
+                            value[key] = kenc;
+                        }
+                    }
+                }
+                return value;
+            };
+            JEx._decode = function(value, circular, registry) {
+                if (!value || typeof value !== 'object') return value;
+                if (Array.isArray(value)) {
+                    if (value['@c']) registry[value['@c']] = value;
+                    for (var i = 0, len = value.length; i < len; i++) {
+                        var v = value[i];
+                        if (!v || typeof v !== 'object') continue;
+                        if (v['@a']) {
+                            var body = v['@a'];
+                            body['@c'] = v['@c'];
+                            v = body;
+                            value[i] = v;
+                        }
+                        if (v['@r']) {
+                            circular.push([i, value, v['@r']]);
+                        }
+                        value[i] = this._decode(v, circular, registry);
+                    }
+                    return value;
+                }
+                if (value['@c']) registry[value['@c']] = value;
+                var cname = value['@'];
+                if (cname) {
+                    var constructor = global[cname];
+                    if (constructor) {
+                        value = this._resetPrototype(value, constructor.prototype);
+                    }
+                }
+                for (var key in value) {
+                    if (!value.hasOwnProperty(key)) continue;
+                    var kv = value[key];
+                    if (!kv || typeof kv !== 'object') continue;
+                    if (kv['@a']) {
+                        var kbody = kv['@a'];
+                        kbody['@c'] = kv['@c'];
+                        kv = kbody;
+                        value[key] = kv;
+                    }
+                    if (kv['@r']) {
+                        circular.push([key, value, kv['@r']]);
+                    }
+                    value[key] = this._decode(kv, circular, registry);
+                }
+                return value;
+            };
+            JEx._cleanMetadata = function(object) {
+                if (!object || typeof object !== 'object') return;
+                delete object['@'];
+                delete object['@c'];
+                if (Array.isArray(object)) {
+                    for (var i = 0, len = object.length; i < len; i++) {
+                        var v = object[i];
+                        if (v && typeof v === 'object') JEx._cleanMetadata(v);
+                    }
+                } else {
+                    for (var key in object) {
+                        if (object.hasOwnProperty(key)) {
+                            var kv = object[key];
+                            if (kv && typeof kv === 'object') JEx._cleanMetadata(kv);
+                        }
+                    }
+                }
+            };
         }
 
         // Skip expensive software 816x624 Gaussian blur on menu/save background snapshots
