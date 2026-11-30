@@ -288,13 +288,28 @@
         phase: 'onload',
         flag: 'throttleEvents',
         kind: 'approximation',
+        // setupEvents is owned by 'gameplay.map-refresh', and setImage/requestAnimation/
+        // requestBalloon by 'render.lazy-character-sprites' (render.js loads first);
+        // this patch only decorates those.
+        wraps: [
+            'Game_Map.prototype.setupEvents',
+            'Game_CharacterBase.prototype.setImage',
+            'Game_CharacterBase.prototype.requestAnimation',
+            'Game_Character.prototype.requestBalloon'
+        ],
         patches: [
             'Game_Map.prototype.events',
             'Game_Event.prototype.start',
             'Game_Event.prototype.clearStartingFlag',
+            'Game_Event.prototype.refresh',
             'Game_Map.prototype.isAnyEventStarting',
             'Game_Map.prototype.isAnyEventStartingQuick',
-            'Game_Map.prototype.updateEvents'
+            'Game_Map.prototype.updateEvents',
+            'Game_Character.prototype.forceMoveRoute',
+            'Game_CharacterBase.prototype.jump',
+            'Game_CharacterBase.prototype.moveStraight',
+            'Game_CharacterBase.prototype.moveDiagonally',
+            'Game_CharacterBase.prototype.setStepAnime'
         ]
     }, function () {
         // Distance-based throttling for Game_Map.updateEvents (no per-event JSI timer overhead!)
@@ -351,7 +366,7 @@
                 global.Game_Map.prototype.isAnyEventStartingQuick = global.Game_Map.prototype.isAnyEventStarting;
             }
             // Deep-profiler hooks (see "EvProf"/"MapProf" logs). Set to false to remove the per-event timing cost.
-            var _DEEP_PROF = false;
+            var _DEEP_PROF = !!FH.flags.deepEventProfile;
             var _evCost = {}, _evCalls = {}, _evTrig = {}, _ceCost = {}, _evTotalCalls = 0;
             global.__fhEvProf = { cost: _evCost, calls: _evCalls, trig: _evTrig, ceCost: _ceCost };
             function _updEv(ev) {
@@ -373,8 +388,134 @@
                 _ceCost[id] = (_ceCost[id] || 0) + (__native.now() - t);
             }
             global.__fhEvProfTotalCalls = function() { var n = _evTotalCalls; _evTotalCalls = 0; return n; };
+            // --- Per-event classification (avoids re-deriving it every frame) ---
+            // The loop below used to read ~12 properties per event per frame just to decide what
+            // to skip, which is why frame time scaled with map size rather than with the amount
+            // of work actually done (24 of 328 events update per frame on Map001, but all 328
+            // were inspected). The static part of that decision only changes when a page changes,
+            // so it is cached on the event as _fhCls and the cheap frame-stagger test runs first.
+            //
+            // Rates are unchanged: an event updates on exactly the same frames as before.
+            var CLS_INERT = 0;      // stationary, non-parallel, non-autorun
+            var CLS_ANIM = 1;       // as CLS_INERT but with stepAnime (2x rate)
+            var CLS_PARALLEL = 2;   // trigger 4
+            var CLS_AUTORUN = 3;    // trigger 3
+            var CLS_ACTIVE = 4;     // self-moving, chase-capable, or temporarily busy
+
+            function _classify(ev) {
+                var tr = ev._trigger;
+                if (tr === 3) return CLS_AUTORUN;
+                if (tr === 4) return CLS_PARALLEL;
+                if (ev._moveType !== 0 || ev._chaseRange > 0 || ev._fleeRange > 0) return CLS_ACTIVE;
+                return ev._stepAnime ? CLS_ANIM : CLS_INERT;
+            }
+
+            // Classification lives in closure-side arrays indexed by event id, NOT on the event
+            // objects: Game_Event instances are serialized by JsonEx.stringify($gameMap) on save,
+            // so per-event caches must stay out of them.
+            var _cls = null;        // eventId -> CLS_*
+            var _clsBase = null;    // eventId -> static CLS_* to fall back to once settled
+            var _clsArrow = null;   // eventId -> is this the arrow_check event?
+            var _clsSrc = null;     // $gameMap._events identity these arrays describe
+
+            function _clsReset() {
+                _cls = null;
+                _clsBase = null;
+                _clsArrow = null;
+                _clsSrc = null;
+            }
+
+            function _clsEnsure(map) {
+                if (_cls !== null && _clsSrc === map._events) return;
+                var n = map._events.length;
+                _cls = new Array(n);
+                _clsBase = new Array(n);
+                _clsArrow = new Array(n);
+                _clsSrc = map._events;
+                var evs = map.events();
+                for (var i = 0; i < evs.length; i++) {
+                    var ev = evs[i];
+                    var id = ev._eventId;
+                    var base = _classify(ev);
+                    _clsBase[id] = base;
+                    _cls[id] = (base < CLS_PARALLEL && !_settled(ev)) ? CLS_ACTIVE : base;
+                    var evd = ev.event();
+                    _clsArrow[id] = !!(evd && evd.name === 'arrow_check');
+                }
+            }
+
+            // An otherwise inert event becomes busy at runtime (forced move route, jump, a step of
+            // movement, a balloon or an animation). Those are promoted to CLS_ACTIVE by the hooks
+            // below and demoted again once they settle, so the fast skip can never starve them.
+            function _promote(ev) {
+                if (_cls === null) return;
+                var id = ev._eventId;
+                if (id === undefined) return;
+                if (_cls[id] !== undefined && _cls[id] < CLS_PARALLEL) _cls[id] = CLS_ACTIVE;
+            }
+
+            var _GC = global.Game_Character, _GCB = global.Game_CharacterBase;
+            function _hookPromote(proto, name) {
+                if (!proto || typeof proto[name] !== 'function') return;
+                var orig = proto[name];
+                proto[name] = function() {
+                    var r = orig.apply(this, arguments);
+                    if (this._eventId !== undefined) _promote(this);
+                    return r;
+                };
+            }
+            if (_GC) {
+                _hookPromote(_GC.prototype, 'forceMoveRoute');
+                _hookPromote(_GC.prototype, 'requestBalloon');
+            }
+            if (_GCB) {
+                _hookPromote(_GCB.prototype, 'jump');
+                _hookPromote(_GCB.prototype, 'moveStraight');
+                _hookPromote(_GCB.prototype, 'moveDiagonally');
+                _hookPromote(_GCB.prototype, 'requestAnimation');
+                _hookPromote(_GCB.prototype, 'setImage');
+            }
+
+            // Re-classify on page change and on stepAnime changes (move route commands can toggle
+            // it) -- the only places the static half of the classification changes.
+            if (typeof global.Game_Event === 'function') {
+                var _origEvRefreshCls = global.Game_Event.prototype.refresh;
+                global.Game_Event.prototype.refresh = function() {
+                    _origEvRefreshCls.call(this);
+                    if (_cls === null) return;
+                    var id = this._eventId;
+                    if (id === undefined || _clsBase[id] === undefined) return;
+                    var base = _classify(this);
+                    _clsBase[id] = base;
+                    if (_cls[id] < CLS_PARALLEL || base >= CLS_PARALLEL) _cls[id] = base;
+                };
+            }
+            if (_GCB && typeof _GCB.prototype.setStepAnime === 'function') {
+                var _origSetStepAnime = _GCB.prototype.setStepAnime;
+                _GCB.prototype.setStepAnime = function(stepAnime) {
+                    _origSetStepAnime.call(this, stepAnime);
+                    var id = this._eventId;
+                    if (_cls === null || id === undefined || _clsBase[id] === undefined) return;
+                    _clsBase[id] = _classify(this);
+                    if (_cls[id] < CLS_PARALLEL) _cls[id] = _clsBase[id];
+                };
+            }
+            // Map change / save load: _events is replaced, so drop the arrays.
+            var _origClsSetupEvents = global.Game_Map.prototype.setupEvents;
+            global.Game_Map.prototype.setupEvents = function() {
+                _origClsSetupEvents.call(this);
+                _clsReset();
+            };
+
+            function _settled(ev) {
+                return ev._realX === ev._x && ev._realY === ev._y && ev._jumpCount <= 0 &&
+                    !ev._moveRouteForcing && !ev._balloonId && !ev._animationId &&
+                    !ev._chasePlayer && !ev._fleePlayer && !ev._returnPhase;
+            }
+
             global.Game_Map.prototype.updateEvents = function() {
                 _vitaEvtFrame++;
+                var f = _vitaEvtFrame;
                 var cx = this._displayX + 8.5;
                 var cy = this._displayY + 6.5;
                 var events = this.events();
@@ -382,37 +523,55 @@
                 var dense = nEv > 20;
                 var veryDense = nEv > 100;
                 var shiftHeld = (typeof global.Input === 'object' && global.Input && global.Input.isPressed('shift'));
+                _clsEnsure(this);
+                // Safety net: every 64th frame re-derive the class, so any runtime state change
+                // not covered by the promote hooks self-corrects within about a second.
+                var sweep = (f & 63) === 0;
+                var cl = _cls, clb = _clsBase;
                 for (var i = 0; i < nEv; i++) {
                     var ev = events[i];
                     if (!ev) continue;
-                    var tr = ev._trigger;
-                    if (tr === 3) {
-                        _updEv(ev);
-                    } else if (tr === 4) {
-                        // Stagger parallel map events on dense maps (every 8th frame; arrow_check #34 every 2nd when shift held)
-                        var mask = dense ? ((ev._eventId === 34 && shiftHeld) ? 1 : 7) : 0;
-                        if (mask === 0 || ((ev._eventId + _vitaEvtFrame) & mask) === 0) {
-                            _updEv(ev);
+                    var id = ev._eventId;
+                    var cls = cl[id];
+                    if (cls === undefined || sweep) {
+                        var base = _classify(ev);
+                        clb[id] = base;
+                        cls = (base < CLS_PARALLEL && !_settled(ev)) ? CLS_ACTIVE : base;
+                        cl[id] = cls;
+                    }
+                    if (cls === CLS_INERT || cls === CLS_ANIM) {
+                        // Cheapest path first: most inert events are skipped on most frames, so
+                        // this must not touch any further properties of the event.
+                        var phase = id + f;
+                        var smask = (cls === CLS_ANIM) ? 1 : 3;
+                        if (veryDense && (phase & smask) !== 0 && (phase & 31) !== 0) {
+                            continue;
                         }
-                    } else if (ev._realX !== ev._x || ev._realY !== ev._y || ev._jumpCount > 0 || ev._moveRouteForcing ||
-                               ev._moveType !== 0 || ev._chaseRange > 0 || ev._fleeRange > 0 ||
-                               ev._chasePlayer || ev._fleePlayer || ev._returnPhase) {
-                        _updEv(ev);
-                    } else {
                         var dx = ev._realX - cx;
                         var dy = ev._realY - cy;
                         if (dx >= -10 && dx <= 10 && dy >= -8 && dy <= 8) {
-                            if (!veryDense) {
+                            if (!veryDense || (phase & smask) === 0) {
                                 _updEv(ev);
-                            } else {
-                                // On 100+ event maps (e.g. Map 75), stagger stationary fixed props/tombs
-                                var smask = ev._stepAnime ? 1 : 3;
-                                if (((ev._eventId + _vitaEvtFrame) & smask) === 0) {
-                                    _updEv(ev);
-                                }
                             }
-                        } else if (((ev._eventId + _vitaEvtFrame) & (veryDense ? 31 : 15)) === 0) {
+                        } else if ((phase & (veryDense ? 31 : 15)) === 0) {
                             _updEv(ev);
+                        }
+                    } else if (cls === CLS_AUTORUN) {
+                        _updEv(ev);
+                    } else if (cls === CLS_PARALLEL) {
+                        // Stagger parallel map events on dense maps (every 8th frame; the
+                        // arrow_check event every 2nd while dashing -- matched by name, since its
+                        // event id is 34 on only a minority of maps and 148/149 on Map001).
+                        var mask = dense ? ((_clsArrow[id] && shiftHeld) ? 1 : 7) : 0;
+                        if (mask === 0 || ((id + f) & mask) === 0) {
+                            _updEv(ev);
+                        }
+                    } else {
+                        // CLS_ACTIVE: moving, chasing, or temporarily busy -> full rate.
+                        _updEv(ev);
+                        var b = clb[id];
+                        if (b !== undefined && b < CLS_PARALLEL && _settled(ev)) {
+                            cl[id] = b;
                         }
                     }
                 }
@@ -433,63 +592,166 @@
         phase: 'onload',
         flag: 'fastPathfinding',
         kind: 'transparent',
+        // setupEvents is owned by 'gameplay.map-refresh' and the three movement methods by
+        // 'gameplay.events'; this patch only decorates them.
+        wraps: [
+            'Game_Map.prototype.setupEvents',
+            'Game_CharacterBase.prototype.moveStraight',
+            'Game_CharacterBase.prototype.moveDiagonally',
+            'Game_CharacterBase.prototype.jump'
+        ],
         patches: [
             'Game_Map.prototype.eventsXyNt',
             'Game_Character.prototype.findDirectionTo',
             'Game_Event.prototype.searchLimit',
-            'Game_Event.prototype.updateChaseMovement'
+            'Game_Event.prototype.updateChaseMovement',
+            'Game_CharacterBase.prototype.setPosition',
+            'Game_CharacterBase.prototype.copyPosition',
+            'Game_CharacterBase.prototype.locate',
+            'Game_CharacterBase.prototype.setThrough'
         ]
     }, function () {
-        // --- Eliminate 80ms/frame A* pathfinding stall when guards chase player (YEP_EventChasePlayer) ---
-        // During findDirectionTo(), RPG Maker MV calls canPass() -> eventsXyNt() ~2,000 times, each scanning
-        // all 300+ map events linearly (~600,000 checks + 2,000 array/closure allocs per step!).
-        // Build a 1-shot O(1) spatial hash of non-through events for the duration of findDirectionTo(),
-        // cap event A* searchLimit at 8, and add a brief cooldown if a chasing guard is blocked.
+        // --- O(1) event occupancy hash for eventsXyNt() ---
+        // Vanilla eventsXyNt() filters all map events on every call, and it is called from
+        // canPass() -> isCollidedWithCharacters() for *every* move attempt: the player's own
+        // movement, each self-moving event, and ~2,000 times per A* search in findDirectionTo()
+        // (YEP_EventChasePlayer guards). On a 328-event map that is the single biggest reason
+        // Game_Player.update and event movement scale with map size.
+        //
+        // A persistent tile -> events hash replaces the scan. It is kept exact by updating the
+        // two buckets involved whenever an event changes tile or through-ness, so it never goes
+        // stale (a snapshot rebuilt per findDirectionTo(), as before, left every other caller
+        // on the O(N) path and re-allocated the whole hash per search).
         if (typeof global.Game_Map === 'function' && typeof global.Game_Character === 'function') {
             var _emptyArr = [];
-            var _fastOcc = null;
-            var _fastOccMap = null;
+            var _occ = null;        // packed tile key -> array of non-through events
+            var _occSrc = null;     // $gameMap._events identity the hash was built from
 
-            global.Game_Map.prototype.eventsXyNt = function(x, y) {
-                if (_fastOcc && this === _fastOccMap) {
-                    return _fastOcc[(x & 0x3FF) | ((y & 0x3FF) << 10)] || _emptyArr;
-                }
-                var evs = this.events();
-                var res = null;
+            function _occKey(x, y) {
+                return (x & 0x3FF) | ((y & 0x3FF) << 10);
+            }
+
+            function _occBuild(map) {
+                var occ = Object.create(null);
+                var evs = map.events();
                 for (var i = 0; i < evs.length; i++) {
                     var e = evs[i];
-                    if (e._x === x && e._y === y && !e._through) {
-                        if (!res) res = [e];
-                        else res.push(e);
-                    }
+                    if (!e || e._through) continue;
+                    var k = _occKey(e._x, e._y);
+                    var b = occ[k];
+                    if (b) b.push(e); else occ[k] = [e];
                 }
-                return res || _emptyArr;
+                _occ = occ;
+                _occSrc = map._events;
+                return occ;
+            }
+
+            // Rebuilt whenever _events changes identity (map change, save load, event spawn).
+            function _occEnsure(map) {
+                var occ = _occ;
+                if (occ === null || _occSrc !== map._events) occ = _occBuild(map);
+                return occ;
+            }
+
+            // setupEvents() assigns a fresh _events array and *then* fills it, so a query made
+            // part-way through would cache a partial hash against the final array identity.
+            // Drop the hash once setup is finished instead of relying on identity alone.
+            var _origOccSetupEvents = global.Game_Map.prototype.setupEvents;
+            global.Game_Map.prototype.setupEvents = function() {
+                _origOccSetupEvents.call(this);
+                _occ = null;
+                _occSrc = null;
             };
+
+            function _occDrop(ev, x, y) {
+                if (_occ === null) return;
+                var b = _occ[_occKey(x, y)];
+                if (!b) return;
+                var i = b.indexOf(ev);
+                if (i >= 0) b.splice(i, 1);
+            }
+
+            function _occAdd(ev, x, y) {
+                if (_occ === null) return;
+                var k = _occKey(x, y);
+                var b = _occ[k];
+                if (b) {
+                    if (b.indexOf(ev) < 0) b.push(ev);
+                } else {
+                    _occ[k] = [ev];
+                }
+            }
+
+            // Called by the hooks below after an event's tile or through flag changed.
+            global.__fhOccMoved = function(ev, ox, oy, oThrough) {
+                if (_occ === null || ev._eventId === undefined) return;
+                var nThrough = !!ev._through;
+                if (!oThrough) _occDrop(ev, ox, oy);
+                if (!nThrough) _occAdd(ev, ev._x, ev._y);
+            };
+
+            global.Game_Map.prototype.eventsXyNt = function(x, y) {
+                var occ = _occEnsure(this);
+                return occ[_occKey(x, y)] || _emptyArr;
+            };
+
+            // --- Keep the hash exact: hook every writer of _x/_y/_through ---
+            var CB = global.Game_CharacterBase;
+            function _hookMove(name) {
+                if (!CB || typeof CB.prototype[name] !== 'function') return;
+                var orig = CB.prototype[name];
+                CB.prototype[name] = function() {
+                    if (this._eventId === undefined || _occ === null) {
+                        return orig.apply(this, arguments);
+                    }
+                    var ox = this._x, oy = this._y, ot = !!this._through;
+                    var r = orig.apply(this, arguments);
+                    if (this._x !== ox || this._y !== oy || !!this._through !== ot) {
+                        global.__fhOccMoved(this, ox, oy, ot);
+                    }
+                    return r;
+                };
+            }
+            _hookMove('setPosition');
+            _hookMove('copyPosition');
+            _hookMove('locate');
+            _hookMove('moveStraight');
+            _hookMove('moveDiagonally');
+            _hookMove('jump');
+            _hookMove('setThrough');
+
+            // Optional self-check: compares the hash against a full scan and logs any divergence.
+            // Off by default; enable FH.flags.verifyOccupancy when touching the hooks above.
+            if (FH.flags.verifyOccupancy) {
+                var _vOrig = global.Game_Map.prototype.eventsXyNt;
+                var _vCount = 0;
+                global.Game_Map.prototype.eventsXyNt = function(x, y) {
+                    var fast = _vOrig.call(this, x, y);
+                    var slow = [];
+                    var evs = this.events();
+                    for (var i = 0; i < evs.length; i++) {
+                        var e = evs[i];
+                        if (e && e._x === x && e._y === y && !e._through) slow.push(e);
+                    }
+                    if (fast.length !== slow.length) {
+                        if (_vCount++ < 20) {
+                            console.error('FH occupancy mismatch at ' + x + ',' + y +
+                                ': hash=' + fast.length + ' scan=' + slow.length +
+                                ' (ids hash=' + fast.map(function(e) { return e._eventId; }).join(',') +
+                                ' scan=' + slow.map(function(e) { return e._eventId; }).join(',') + ')');
+                        }
+                        return slow;
+                    }
+                    return fast;
+                };
+                console.log('FH: occupancy hash verification enabled (slow)');
+            }
 
             var _origFindDir = global.Game_Character.prototype.findDirectionTo;
             global.Game_Character.prototype.findDirectionTo = function(goalX, goalY) {
-                if (!global.$gameMap) return _origFindDir.call(this, goalX, goalY);
-                var prevOcc = _fastOcc;
-                var prevMap = _fastOccMap;
-                var occ = Object.create(null);
-                var evs = global.$gameMap.events();
-                for (var i = 0; i < evs.length; i++) {
-                    var e = evs[i];
-                    if (e && !e._through) {
-                        var k = (e._x & 0x3FF) | ((e._y & 0x3FF) << 10);
-                        var bucket = occ[k];
-                        if (!bucket) occ[k] = [e];
-                        else bucket.push(e);
-                    }
-                }
-                _fastOcc = occ;
-                _fastOccMap = global.$gameMap;
-                try {
-                    return _origFindDir.call(this, goalX, goalY);
-                } finally {
-                    _fastOcc = prevOcc;
-                    _fastOccMap = prevMap;
-                }
+                // The hash is now live, so A* needs no snapshot: it only reads positions.
+                if (global.$gameMap) _occEnsure(global.$gameMap);
+                return _origFindDir.call(this, goalX, goalY);
             };
 
             if (typeof global.Game_Event === 'function') {

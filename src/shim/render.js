@@ -66,6 +66,124 @@
     });
 
     FH.patch({
+        id: 'render.lazy-character-sprites',
+        phase: 'onload',
+        flag: 'lazyCharacterSprites',
+        kind: 'approximation',
+        patches: [
+            'Spriteset_Map.prototype.createCharacters',
+            'Game_CharacterBase.prototype.setImage',
+            'Game_CharacterBase.prototype.setTileImage',
+            'Game_CharacterBase.prototype.requestAnimation',
+            'Game_Character.prototype.requestBalloon'
+        ]
+    }, function () {
+        // About half the events on a dense map exist purely as triggers or light markers and have
+        // no graphic on ANY page (161 of 328 on Map001). RPG Maker MV still builds a
+        // Sprite_Character for each, which then costs an update() call and a scene-graph node
+        // every frame forever. Skip those sprites and create them on demand if the event ever
+        // actually needs to draw something (a graphic set by a move route, a balloon, or an
+        // animation).
+        if (typeof global.Spriteset_Map !== 'function' || typeof global.Sprite_Character !== 'function') return;
+
+        function _needsSprite(ev) {
+            var data = ev && ev.event && ev.event();
+            var pages = data && data.pages;
+            if (!pages) return true;
+            for (var i = 0; i < pages.length; i++) {
+                var img = pages[i] && pages[i].image;
+                if (!img) continue;
+                if (img.characterName || img.tileId) return true;
+            }
+            return false;
+        }
+
+        // eventId -> true while that event's sprite is still missing. Kept in the closure so
+        // nothing is written onto Game_Event instances (they are serialized into saves), and so
+        // the on-demand hooks below are O(1) for the common "already has a sprite" case.
+        var _missing = null;
+
+        global.Spriteset_Map.prototype.createCharacters = function() {
+            this._characterSprites = [];
+            this._fhLazyChars = true;
+            _missing = Object.create(null);
+            var skipped = 0;
+            var evs = global.$gameMap.events();
+            for (var i = 0; i < evs.length; i++) {
+                var ev = evs[i];
+                if (_needsSprite(ev)) {
+                    this._characterSprites.push(new global.Sprite_Character(ev));
+                } else {
+                    _missing[ev._eventId] = true;
+                    skipped++;
+                }
+            }
+            var vehicles = global.$gameMap.vehicles();
+            for (var v = 0; v < vehicles.length; v++) {
+                this._characterSprites.push(new global.Sprite_Character(vehicles[v]));
+            }
+            var followers = global.$gamePlayer.followers();
+            var fList = (followers && followers._data) || followers;
+            if (fList && fList.length) {
+                for (var k = fList.length - 1; k >= 0; k--) {
+                    this._characterSprites.push(new global.Sprite_Character(fList[k]));
+                }
+            }
+            this._characterSprites.push(new global.Sprite_Character(global.$gamePlayer));
+            for (var j = 0; j < this._characterSprites.length; j++) {
+                this._tilemap.addChild(this._characterSprites[j]);
+            }
+            if (skipped > 0) {
+                console.log('Lazy character sprites: skipped ' + skipped + ' of ' + evs.length +
+                    ' graphic-less events');
+            }
+        };
+
+        // Give a skipped event a sprite once it actually has something to draw. Tilemap
+        // _sortChildren re-sorts by z/y, so appending is fine for draw order.
+        function _ensureSprite(ch) {
+            var id = ch._eventId;
+            if (_missing === null || id === undefined || !_missing[id]) return;
+            var scene = global.SceneManager && global.SceneManager._scene;
+            var ss = scene && scene._spriteset;
+            if (!ss || !ss._fhLazyChars || !ss._characterSprites || !ss._tilemap) return;
+            delete _missing[id];
+            var sp = new global.Sprite_Character(ch);
+            ss._characterSprites.push(sp);
+            ss._tilemap.addChild(sp);
+        }
+
+        // setImage('', 0) runs for every event on every page refresh, so only react when the
+        // event is actually given a graphic.
+        function _hookImage(proto, name) {
+            if (!proto || typeof proto[name] !== 'function') return;
+            var orig = proto[name];
+            proto[name] = function(a) {
+                var r = orig.apply(this, arguments);
+                if (a && this._eventId !== undefined) _ensureSprite(this);
+                return r;
+            };
+        }
+        function _hookRequest(proto, name) {
+            if (!proto || typeof proto[name] !== 'function') return;
+            var orig = proto[name];
+            proto[name] = function() {
+                var r = orig.apply(this, arguments);
+                if (this._eventId !== undefined) _ensureSprite(this);
+                return r;
+            };
+        }
+        if (global.Game_CharacterBase) {
+            _hookImage(global.Game_CharacterBase.prototype, 'setImage');
+            _hookImage(global.Game_CharacterBase.prototype, 'setTileImage');
+            _hookRequest(global.Game_CharacterBase.prototype, 'requestAnimation');
+        }
+        if (global.Game_Character) {
+            _hookRequest(global.Game_Character.prototype, 'requestBalloon');
+        }
+    });
+
+    FH.patch({
         id: 'render.character-cull',
         phase: 'onload',
         flag: 'cullSprites',

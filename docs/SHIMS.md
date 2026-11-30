@@ -38,6 +38,9 @@ Within a phase, patches run in registration order, which is manifest order. Each
 | `speedScale` | `true` | Scale movement by real frame delta |
 | `gpuLighting` | `true` | Native lightmap instead of `TerraxLighting` |
 | `pluginDisables` | `true` | Skip heavy PC-only plugin work |
+| `lazyCharacterSprites` | `true` | No `Sprite_Character` for events without a graphic |
+| `verifyOccupancy` | `false` | Cross-check the `eventsXyNt` hash against a full scan (slow) |
+| `deepEventProfile` | `false` | Per-event timings in `MapProf`/`EvProf` |
 | `pureMode` | `false` | Force **every** `'approximation'` patch off at once |
 | `profile` | `true` | Run the profilers in `debug.js` |
 | `saveHotkey` | `true` | Vita `Select` / desktop `F5` opens `Scene_Save` |
@@ -140,6 +143,7 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
  - **Direct GPU Tile Maps:** Overrides `Tilemap._createLayers`, `setData`, `updateTransform`, `_paintAllTiles`, and `_updateLayerPositions` to hand map data and tile flags directly to `src/tilemap_renderer.cpp`. Throttles `Tilemap._sortChildren` to every 8th frame.
  - **Native GPU Lighting:** Replaces `Spriteset_Map.prototype.createLightmask` with a lightweight `_gpuLightmask` container that scans map event notes (`light`, `fire`, `flashlight`, `daynight`) once per map and feeds active player/torch lights (with flicker, light IDs, and kill switches) to `__native.renderLightmap()` (`< 1 ms/frame`).
  - **Lazy Pictures:** Lazy `Sprite_Picture` creation on-demand in `Spriteset_Base` (using `global.Graphics`, not shadowed `PIXI.Graphics` from `pixi.js`) + empty-picture fast-path.
+ - **Lazy Character Sprites** (`lazyCharacterSprites`)**:** About half the events on a dense map are triggers or light markers with no graphic on any page (161 of 328 on Map001), yet MV builds a `Sprite_Character` for each, costing an `update()` call and a scene-graph node every frame. Those sprites are skipped and created on demand if the event is ever given a graphic (`setImage`/`setTileImage`) or requests a balloon or animation. Skipped ids are tracked in a closure map, so the hooks are O(1) and nothing is written onto `Game_Event`.
  - **Sprite Culling:** Viewport culling, invisible-event fast-skip, inline `screenX`/`screenY` on non-looping maps, and 30/15 Hz stationary throttling for `Sprite_Character`.
  - **Native Tint:** `Sprite._needsTint` returns `false` so blend/colour tone goes through the GPU instead of software `_tinter` canvases.
 
@@ -147,8 +151,10 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
 
  - **Incremental Map Refresh:** Skips no-op `Game_Switches` / `Game_Variables` writes and tracks switch/variable -> event dependency maps in closure variables (never serialized into saves) so only affected events refresh.
  - **Event Update Pipeline:** Caches the filtered `Game_Map.events()` list by array identity, keeps an O(1) "any event starting" counter in sync via `Game_Event.start` / `clearStartingFlag`, and applies distance-based and staggered throttling in `Game_Map.updateEvents` (full rate for moving/chasing/autorun events and parallel `DASH` common event #88).
+ - **Event Classification:** `updateEvents` used to re-derive each event's category from ~12 properties every frame, so frame time scaled with map size rather than with work done (24 of Map001's 328 events update per frame, but all 328 were inspected). The static half of that decision is cached per event id in closure-side arrays — never on the `Game_Event` objects, which are serialized into saves — and re-derived on `Game_Event.refresh` / `setStepAnime`. Events that become busy at runtime (forced move route, jump, step, balloon, animation) are promoted to full rate by hooks on those methods and demoted once settled, and every 64th frame re-derives everything as a safety net. Update rates are unchanged: an event updates on exactly the same frames as before.
  - **Chase Short-Circuit:** Short-circuited `YEP_EventChasePlayer` (`updateSelfMovement`/`updateAlert`) on inert fixed events.
- - **Guard Pathfinding Fix:** Wraps `Game_Character.prototype.findDirectionTo` to build a 1-shot O(1) spatial hash (`_fastOcc`) consumed by `Game_Map.prototype.eventsXyNt()`, caps `Game_Event.prototype.searchLimit` to `8`, and adds a short `_stopCount` cooldown when a chasing guard is blocked.
+ - **O(1) Event Occupancy:** Vanilla `eventsXyNt()` filters every map event per call, and `canPass()` calls it for each move attempt — the player's own movement, every self-moving event, and ~2,000 times per A* search. A persistent tile -> events hash replaces the scan, kept exact by updating the two affected buckets whenever an event changes tile or through-ness (`setPosition`, `copyPosition`, `locate`, `moveStraight`, `moveDiagonally`, `jump`, `setThrough`) and dropped on `setupEvents`. Previously the hash was a snapshot rebuilt inside `findDirectionTo`, which left every other caller on the O(N) path.
+ - **Guard Pathfinding Fix:** Caps `Game_Event.prototype.searchLimit` to `8` and adds a short `_stopCount` cooldown when a chasing guard is blocked.
  - **Clean `updateMove`:** Restores `Game_CharacterBase.prototype.updateMove` without `TerraxLighting.js`'s per-frame `note.split(" ")` (the native lightmap reads `_realX`/`_realY` directly).
  - **Realtime Movement Scaling:** `SceneManager.updateMain` tracks smoothed delta time (`_vitaSpeedScale`, clamped `1.0–2.2×`) and scales `Game_CharacterBase.distancePerFrame`, `animationWait`, and `Scene_Base.fadeSpeed`.
  - **Heavy Plugin Disables:** Skips `YEP_KeyboardConfig` boot-time scan (`DataManager.processKeyConfigCommentTags`), disables `MrTS_DarkRoomCovers`, `VE_FogAndOverlay`, and `FilterController.updateTKMfilters` while keeping plugin commands/variables intact.

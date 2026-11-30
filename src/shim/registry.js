@@ -29,25 +29,30 @@
     // compare against desktop behaviour.
     FH.flags = {
         // transparent
-        lazyData: true,            // split Troops/CommonEvents loading
-        mapCache: true,            // $dataMap LRU + lazy event command lists
-        fastJsonEx: true,          // allocation-light JsonEx encode/decode
-        gpuTilemap: true,          // hand tile data straight to the GPU renderer
-        fastPathfinding: true,     // O(1) spatial hash for A* occupancy
-        bitmapDedup: true,         // avoid _image -> __canvas duplication
+        lazyData: true,             // split Troops/CommonEvents loading
+        mapCache: true,             // $dataMap LRU + lazy event command lists
+        fastJsonEx: true,           // allocation-light JsonEx encode/decode
+        gpuTilemap: true,           // hand tile data straight to the GPU renderer
+        fastPathfinding: true,      // O(1) spatial hash for A* occupancy
+        bitmapDedup: true,          // avoid _image -> __canvas duplication
 
         // approximations (behaviour-altering)
-        throttleEvents: true,      // distance/stagger throttling of event updates
-        cullSprites: true,         // viewport culling + stationary sprite throttle
-        incrementalRefresh: true,  // refresh only switch/variable-dependent events
-        speedScale: true,          // scale movement by real frame delta
-        gpuLighting: true,         // native lightmap instead of TerraxLighting
-        pluginDisables: true,      // skip heavy PC-only plugin work
+        throttleEvents: true,       // distance/stagger throttling of event updates
+        cullSprites: true,          // viewport culling + stationary sprite throttle
+        incrementalRefresh: true,   // refresh only switch/variable-dependent events
+        speedScale: true,           // scale movement by real frame delta
+        gpuLighting: true,          // native lightmap instead of TerraxLighting
+        pluginDisables: true,       // skip heavy PC-only plugin work
+        lazyCharacterSprites: true, // no Sprite_Character for events without a graphic
+
+        // diagnostics
+        verifyOccupancy: false,     // cross-check the eventsXyNt hash against a full scan (slow)
 
         // meta
-        pureMode: false,           // force every 'approximation' patch off
-        profile: true,             // run the profilers in debug.js
-        saveHotkey: true           // Vita Select / desktop F5 opens Scene_Save
+        pureMode: false,            // force every 'approximation' patch off
+        profile: true,              // run the profilers in debug.js
+        deepEventProfile: true,     // per-event timing in MapProf/EvProf (costs ~2 us per event update)
+        saveHotkey: true            // Vita Select / desktop F5 opens Scene_Save
     };
 
     // --- Registration --------------------------------------------------
