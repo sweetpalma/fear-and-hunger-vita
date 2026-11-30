@@ -1,0 +1,23 @@
+{
+  "comment": [
+    "Load order for the Fear & Hunger shim. tools/js_compile.py concatenates",
+    "these modules in this exact order into a single IIFE (AOT unit #0).",
+    "Order matters: registry.js first (defines FH), then the environment",
+    "providers, then the MV patch modules. debug.js must stay last because its",
+    "profilers wrap patches registered by memory.js, render.js and gameplay.js.",
+    "Every .js file in src/shim must be listed here or the build fails.",
+    "Build with --exclude-tag debug to leave the profilers out of the bundle."
+  ],
+  "modules": [
+    { "file": "registry.js", "tags": ["core"], "role": "patch registry, phases and feature flags" },
+    { "file": "env.js", "tags": ["core"], "role": "browser globals, timers, input, require, XHR, native entry points" },
+    { "file": "canvas.js", "tags": ["core"], "role": "Canvas2D, Image, document and script loading" },
+    { "file": "pixi.js", "tags": ["core"], "role": "native-backed PixiJS v4 replacement" },
+    { "file": "mv_core.js", "tags": ["mv"], "role": "RPG Maker MV core hooks (Graphics, WebAudio)" },
+    { "file": "data_save.js", "tags": ["mv"], "role": "lazy database/map loading and save serialisation" },
+    { "file": "memory.js", "tags": ["mv"], "role": "scene teardown, image cache, Bitmap/Window RAM" },
+    { "file": "render.js", "tags": ["mv"], "role": "GPU tilemap, lighting, sprite culling" },
+    { "file": "gameplay.js", "tags": ["mv"], "role": "map refresh, event updates, pathfinding, timing" },
+    { "file": "debug.js", "tags": ["debug"], "role": "profilers and debug shortcuts (loads last: wraps the above)" }
+  ]
+}

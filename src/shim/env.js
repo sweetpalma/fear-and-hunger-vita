@@ -1,3 +1,7 @@
+    // ===================================================================
+    // env.js - browser globals, timers, input, require, XHR, native entry points
+    // ===================================================================
+
     global.window = global;
     global.self = global;
     global.innerWidth = 816;
@@ -229,3 +233,43 @@
     };
     global.XMLHttpRequest = XMLHttpRequest;
 
+    var _frameCount = 0;
+    global.__tickFrame = function(nowMs) {
+        _frameCount++;
+        // 1. Fire due timers
+        var ids = Object.keys(_timers);
+        for (var i = 0; i < ids.length; i++) {
+            var id = ids[i];
+            var t = _timers[id];
+            if (!t) continue;
+            if (nowMs >= t.due) {
+                if (t.interval > 0) {
+                    t.due = nowMs + t.interval;
+                } else {
+                    delete _timers[id];
+                }
+                try { t.fn(); } catch (e) { console.error('Timer error:', e, e && e.stack); }
+            }
+        }
+        // 2. Fire requestAnimationFrame callbacks
+        var q = _rafQueue;
+        _rafQueue = [];
+        for (var j = 0; j < q.length; j++) {
+            try { q[j](nowMs); } catch (e) { console.error('RAF error:', e, e && e.stack); }
+        }
+    };
+
+    // --- Native entry points -------------------------------------------
+    // Called from C++: src/main.cpp (__patchRpgCore) and
+    // src/hermes/runtime.cpp (__triggerOnload, __tickFrame).
+    global.__patchRpgCore = function() {
+        FH.run('rpgcore');
+    };
+
+    global.__triggerOnload = function() {
+        FH.run('onload');
+        if (typeof global.onload === 'function') {
+            global.onload();
+        }
+        _emit('load', {});
+    };

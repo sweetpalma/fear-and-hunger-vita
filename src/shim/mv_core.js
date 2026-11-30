@@ -1,5 +1,38 @@
-    // --- Hook RPG Maker MV's WebAudio after rpg_core.js loads ---
-    global.__patchRpgCore = function() {
+    // ===================================================================
+    // mv_core.js - RPG Maker MV core hooks (Graphics, WebAudio)
+    // ===================================================================
+
+    FH.patch({
+        id: 'mv.rpg-core',
+        phase: 'rpgcore',
+        kind: 'transparent',
+        patches: [
+            'Graphics.isWebGL',
+            'Graphics.isFontLoaded',
+            'Graphics.playVideo',
+            'Graphics.isVideoPlaying',
+            'Graphics._createRenderer',
+            'Graphics.printError',
+            'WebAudio._initialized',
+            'WebAudio.canPlayOgg',
+            'WebAudio.canPlayM4a',
+            'WebAudio.initialize',
+            'WebAudio.prototype.initialize',
+            'WebAudio.prototype.isReady',
+            'WebAudio.prototype.isError',
+            'WebAudio.prototype.isPlaying',
+            'WebAudio.prototype.play',
+            'WebAudio.prototype.stop',
+            'WebAudio.prototype.seek',
+            'WebAudio.prototype.fadeIn',
+            'WebAudio.prototype.fadeOut',
+            'WebAudio.prototype.addLoadListener',
+            'WebAudio.prototype.addStopListener',
+            'WebAudio.prototype.volume',
+            'WebAudio.prototype.pitch',
+            'WebAudio.prototype.pan'
+        ]
+    }, function () {
         // Force Canvas tilemap path (avoids WebGL shader tilemap)
         var MVGraphics = global.Graphics;
         if (typeof MVGraphics !== 'undefined') {
@@ -85,5 +118,20 @@
                 }
             });
         }
-    };
+    });
 
+    FH.patch({
+        id: 'mv.graphics-late',
+        phase: 'onload',
+        kind: 'transparent',
+        patches: ['Graphics._clearUpperCanvas']
+    }, function () {
+        // isFontLoaded is already stubbed by 'mv.rpg-core' in the rpgcore phase.
+        var MVGraphics = global.Graphics;
+        if (typeof MVGraphics !== 'undefined') {
+            var _origClearUpper = MVGraphics._clearUpperCanvas;
+            MVGraphics._clearUpperCanvas = function() {
+                if (this._upperCanvas) _origClearUpper.call(this);
+            };
+        }
+    });

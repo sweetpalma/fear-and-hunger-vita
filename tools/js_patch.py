@@ -368,19 +368,45 @@ def _cache_new_function(expr: str) -> str:
     return "".join(out)
 
 
-def apply_patches(rel: str, code: str) -> str:
+class PatchError(RuntimeError):
+    """An expected lexical eval() site was not found in the game source."""
+
+
+def apply_patches(rel, code):
+    """Rewrite the lexical eval() sites of `rel`, returning (code, count).
+
+    Every pattern listed for a file MUST match. A silently skipped pattern
+    would leave an eval() to be compiled as indirect (global-scope) by Static
+    Hermes, which only fails at runtime -- possibly hours into a playthrough --
+    so an unmatched pattern fails the build instead.
+    """
     if rel == "js/rpg_objects.js":
-        for old, new in RPG_OBJECTS_PATCHES:
-            if old in code:
-                code = code.replace(old, _cache_new_function(new), 1)
-        return code
+        patches, replace_all = RPG_OBJECTS_PATCHES, False
+    else:
+        patches, replace_all = PLUGIN_EVAL_PATCHES.get(rel), True
+        if not patches:
+            return code, 0
+        code = code.replace("\r\n", "\n")
 
-    patches = PLUGIN_EVAL_PATCHES.get(rel)
-    if not patches:
-        return code
+    # Longest pattern first: some patterns are supersets of others (e.g. the
+    # value-returning Game_Action.customEffectEval site is also matched by the
+    # shorter void customEffectEval pattern). Applying the most specific one
+    # first keeps a general pattern from clobbering a site that needs the
+    # specific replacement, regardless of the order they are listed in.
+    applied = 0
+    missing = []
+    for old, new in sorted(patches, key=lambda p: len(p[0]), reverse=True):
+        hits = code.count(old)
+        if not hits:
+            missing.append(old)
+            continue
+        code = code.replace(old, _cache_new_function(new), -1 if replace_all else 1)
+        applied += hits if replace_all else 1
 
-    code = code.replace("\r\n", "\n")
-    for old, new in patches:
-        if old in code:
-            code = code.replace(old, _cache_new_function(new))
-    return code
+    if missing:
+        detail = "\n".join(f"    - {m}" for m in missing)
+        raise PatchError(
+            f"{rel}: {len(missing)} of {len(patches)} eval() patterns did not match.\n"
+            f"The game source differs from Fear & Hunger v1.4.1, or a pattern is stale:\n{detail}"
+        )
+    return code, applied

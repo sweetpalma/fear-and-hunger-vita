@@ -89,6 +89,7 @@ flowchart TD
   - **Responsibility:** Thread-safe 44.1 kHz stereo SDL audio mixer decoding with per-sound loop, volume, pitch, and pan.
 - **[src/shim/*.js](../src/shim):**
   - **Responsibility:** Modular JS shims bundled & compiled as (`fh_00_bootstrap.c`) - environment stubs, minimal DOM, graphical bindings, lazy loaders, deterministic scene teardown, plain JSON saves, and Vita runtime optimizations. 
+  - **Structure:** Load order comes from [src/shim/manifest.json](../src/shim/manifest.json); modules register their patches with the `FH` registry in [src/shim/registry.js](../src/shim/registry.js), which applies them per phase (`rpgcore`, `onload`) with per-patch feature flags.
   - **More**: See [docs/SHIMS.md](SHIMS.md) for the full reference.
 
 ## 4. Archive Formats
@@ -160,7 +161,7 @@ Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CP
  - **Zero-Byte Lazy Canbas Allocation:** Newly created, resized, or fully cleared (`clearRect(0, 0, w, h)`) mutable canvases allocate **0 bytes** of CPU RAM and release any GPU texture until the first actual drawing call.
  - **Zero Texture Duplication:** Once `Renderer::sync_texture()` uploads a file-backed `.fhtex`/`.png` canvas to Vita VRAM, `Canvas2D::unload_cpu_pixels()` immediately frees its CPU pixel buffer. If a texture is ever evicted from the **24 MB LRU VRAM cache** or read by software `drawImage`/`getImageData`, `Canvas2D::ensure_pixels_loaded()` reloads it transparently from `game.pak`.
  - **Smart Memory Management:** Before creating the next scene, destroys outgoing `Window` mutable bitmaps (`_windowBackSprite`, `_windowFrameSprite`, `_contents`), trims `ImageCache` LRU (keeping `img/system/` and the 8 most recent tilesets), and runs garbage collection only when `memUsageMB > 28` or `canvasMB > 44 (map) / 52 (UI)`.
- - **Lazy Loading:** [Bundle script](../tools/bundle.py) splits `Troops.json` (221 files), `CommonEvents.json` (316 files), and heavy `MapXXX.json` event command lists (**6,125** files under `data/map_scripts/`). [Runtime loop](../src/shim/06_runtime_loop.js) then serves them on-demand via bounded LRU caches (4 maps, 96 map event scripts, 8 troops, 128 common events).
+ - **Lazy Loading:** [Bundle script](../tools/bundle.py) splits `Troops.json` (221 files), `CommonEvents.json` (316 files), and heavy `MapXXX.json` event command lists (**6,125** files under `data/map_scripts/`). [Data/save module](../src/shim/data_save.js) then serves them on-demand via bounded LRU caches (4 maps, 96 map event scripts, 8 troops, 128 common events).
  - **Plain Local Saves:** Patched `StorageManager` writes plain UTF-8 JSON instead of `LZString.compressToBase64()` (which inserts 100k+ dynamic keys into a JS dictionary, exhausting Hermes's HiddenClass/SymbolID table).
 
 ### Gameplay, UI & Lighting Optimizations
@@ -176,7 +177,7 @@ Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CP
    - Staggers distant events, stationary fixed props on 100+ event maps, parallel map events, and non-dash parallel common events.
  - **Real-Time Movement Compensation:** Scales `Game_CharacterBase.distancePerFrame` and `animationWait` smoothly by delta time so walking and enemy movement run at real-time speed even on heavy maps without fixed-timestep spiral-of-death.
  - **Boot Fast Path:**
-   - `global.eval` literal fast-path (`true`/`false`/`null`/`undefined`/numbers) in [01_env.js](../src/shim/01_env.js) and AOT `YEP_MainMenuManager` `eval()` removal in [tools/js_patch.py](../tools/js_patch.py).
+   - `global.eval` literal fast-path (`true`/`false`/`null`/`undefined`/numbers) in [env.js](../src/shim/env.js) and AOT `YEP_MainMenuManager` `eval()` removal in [tools/js_patch.py](../tools/js_patch.py).
    - `VE_BasicModule` script discovery via `document.currentScript` and `document.getElementsByTagName('script')`.
    - `Archeia_Steamworks`, `OrangeGreenworks`, and `physical_attack_animation` disabled at compile time.
    - `MrTS_DarkRoomCovers`, `VE_FogAndOverlay`, `FilterController.updateTKMfilters()`, and software menu background Gaussian `Bitmap.blur` disabled on Vita while preserving plugin commands/variables.

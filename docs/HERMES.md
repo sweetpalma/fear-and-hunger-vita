@@ -53,14 +53,11 @@ All portability patches are version-controlled in [src/hermes/vita_compat/](../s
 
 ## 4. Lexical Eval Patching
 
-Static Hermes treats all `eval()` calls as **indirect** (global-scope) by design, even in bytecode mode. [Patching script](../tools/js_patch.py) rewrites lexical `eval()` sites into explicit `new Function(...).call(this, ...)` calls before `shermes` compiles them, covering:
+Static Hermes treats all `eval()` calls as global scope by design, even in bytecode mode. [Patching script](../tools/js_patch.py) rewrites lexical eval sites into explicit Function calls before Static Hermes compiles them.
 
-- **`js/rpg_objects.js`:** Damage formulas (`a, b, v, s`), `Game_Interpreter` script calls (`code 355`), conditional script branches (`code 111`), and variable scripts (`code 122`).
-- **12 Yanfly / Olivia / HIME plugins:**
-  - `YEP_BattleEngineCore` (action sequence conditions, `setActorHome` X/Y, `Game_Action.speed`, `Window_BattleEnemy.autoSelect`)
-  - `YEP_BaseParamControl` (param formula/min/max, `Game_Action.lukEffectRate`)
-  - `YEP_DamageCore`, `YEP_BuffsStatesCore`, `YEP_X_CriticalControl`
-  - `YEP_OptionsCore`, `YEP_MainMenuManager` (including 700 boot-time `eval(Yanfly.line)` calls and runtime `eval()` sites), `YEP_StatusMenuCore`, `YEP_ItemSynthesis`
-  - `Olivia_OctoBattle`, `HIME_DisabledChoiceConditions`, `HIME_ConditionalChoiceText`
+[Compilation script](../tools/js_compile.py) then bundles Javascript files, patches, runs Static Hermes across all 55 units, and writes C files incrementally.
 
-[Compilation script](../tools/js_compile.py) bundles Javascript files, patches, runs Static Hermes across all 55 units, and writes C files incrementally.
+An `eval()` site that is *not* rewritten still compiles, but Static Hermes evaluates it in global scope, so it only fails at runtime — possibly hours into a playthrough — when the formula references a local variable. Two rules in [tools/js_patch.py](../tools/js_patch.py) guard against that:
+
+- **Every listed pattern must match.** An unmatched pattern raises `PatchError` and fails the build, naming the file and the pattern. Previously a stale pattern was skipped silently.
+- **Longest pattern first.** Some patterns are supersets of others, so the most specific one is applied before a general one can clobber its site. `Game_Action.prototype.customEffectEval` (which binds `value`, `attacker`, `defender`, `a`, `b` and returns `value`) and `Game_Battler.prototype.customEffectEval` (a void call) share the same 3-line prefix in `YEP_BuffsStatesCore`; matching by list order gave the value-returning site the void replacement, silently discarding every custom state value modifier.

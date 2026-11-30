@@ -1,3 +1,7 @@
+    // ===================================================================
+    // pixi.js - native-backed PixiJS v4 replacement
+    // ===================================================================
+
     // --- Lightweight Native PIXI v4 Scene-Graph Implementation ---
     var PIXI = {};
     PIXI.RENDERER_TYPE = { UNKNOWN: 0, WEBGL: 1, CANVAS: 2 };

@@ -47,16 +47,50 @@ def default_shermes() -> str:
     return "build/hermes_macos/bin/shermes"
 
 
-def bundle_shim(shim_dir: Path, out_file: Path) -> None:
-    parts = sorted(shim_dir.glob("[0-9]*.js"))
-    if not parts:
-        raise FileNotFoundError(f"No shim modules found in {shim_dir}")
+def bundle_shim(shim_dir: Path, out_file: Path, exclude_tags=()) -> None:
+    """Concatenate the shim modules listed in manifest.json into one IIFE.
+
+    Load order is the manifest order (registry.js first, debug.js last).
+    Fails if a listed module is missing or if a .js file on disk is not listed,
+    so a new module can never be silently left out of the bundle.
+    """
+    manifest_path = shim_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"No shim manifest at {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries = manifest.get("modules") or []
+    if not entries:
+        raise ValueError(f"{manifest_path} lists no modules")
+
+    exclude = set(exclude_tags)
+    listed, selected, dropped = set(), [], []
+    for entry in entries:
+        rel = entry["file"]
+        path = shim_dir / rel
+        if not path.is_file():
+            raise FileNotFoundError(f"{manifest_path} lists missing module {rel}")
+        listed.add(rel)
+        tags = set(entry.get("tags", ()))
+        if tags & exclude:
+            dropped.append(rel)
+        else:
+            selected.append((rel, path))
+
+    unlisted = sorted(
+        str(p.relative_to(shim_dir)) for p in shim_dir.rglob("*.js") if str(p.relative_to(shim_dir)) not in listed
+    )
+    if unlisted:
+        raise ValueError(f"shim modules not listed in {manifest_path}: {', '.join(unlisted)}")
+
     chunks = ["(function(global) {\n    'use strict';\n"]
-    for p in parts:
-        chunks.append(f"\n// === {p.name} ===\n")
-        chunks.append(p.read_text(encoding="utf-8"))
+    for rel, path in selected:
+        chunks.append(f"\n// === {rel} ===\n")
+        chunks.append(path.read_text(encoding="utf-8"))
     chunks.append("\n})(globalThis);\n")
     out_file.write_text("".join(chunks), encoding="utf-8")
+
+    note = f" (excluded: {', '.join(dropped)})" if dropped else ""
+    print(f"Bundled {len(selected)} shim modules: {', '.join(r for r, _ in selected)}{note}")
 
 
 def main() -> int:
@@ -65,6 +99,13 @@ def main() -> int:
     ap.add_argument("--shim-dir", default="src/shim")
     ap.add_argument("--shermes", default=default_shermes())
     ap.add_argument("--out-dir", default="build/aot")
+    ap.add_argument(
+        "--exclude-tag",
+        action="append",
+        default=[],
+        metavar="TAG",
+        help="skip shim modules carrying this manifest tag (e.g. --exclude-tag debug)",
+    )
     args = ap.parse_args()
 
     game_dir = Path(args.game_dir)
@@ -79,9 +120,9 @@ def main() -> int:
         print(f"ERROR: shermes not found at {shermes}", file=sys.stderr)
         return 1
 
-    # 1. Bundle src/shim/0*.js -> bootstrap.js (AOT unit #0!)
+    # 1. Bundle the shim modules from manifest.json -> bootstrap.js (AOT unit #0!)
     bootstrap_js = tmp_dir / "bootstrap.js"
-    bundle_shim(shim_dir, bootstrap_js)
+    bundle_shim(shim_dir, bootstrap_js, exclude_tags=args.exclude_tag)
     modules = [("bootstrap.js", bootstrap_js)]
 
     # 2. Core MV scripts + enabled plugins from plugins.js
@@ -95,15 +136,20 @@ def main() -> int:
             if (game_dir / rel).is_file():
                 scripts.append(rel)
 
+    patched_total = 0
+    patched_files = 0
     for rel in scripts:
         src_path = game_dir / rel
         if rel == "js/rpg_objects.js" or rel in PLUGIN_EVAL_PATCHES:
-            patched = apply_patches(rel, src_path.read_text(encoding="utf-8-sig", errors="replace"))
+            patched, applied = apply_patches(rel, src_path.read_text(encoding="utf-8-sig", errors="replace"))
+            patched_total += applied
+            patched_files += 1
             patched_path = tmp_dir / src_path.name
             patched_path.write_text(patched, encoding="utf-8")
             modules.append((rel, patched_path))
         else:
             modules.append((rel, src_path))
+    print(f"Rewrote {patched_total} lexical eval() sites across {patched_files} files")
 
     print(f"Compiling {len(modules)} JS modules with {shermes}...")
 
