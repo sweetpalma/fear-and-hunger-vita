@@ -44,14 +44,17 @@
         gpuLighting: true,          // native lightmap instead of TerraxLighting
         pluginDisables: true,       // skip heavy PC-only plugin work
         lazyCharacterSprites: true, // no Sprite_Character for events without a graphic
+        capCommonEvents: true,      // shared per-frame time budget instead of 1/16 rate
+        commonEventBudgetMs: 4,
+        uncappedCommonEvents: [88], // common events that ignore the budget (e.g. for input)
 
         // diagnostics
         verifyOccupancy: false,     // cross-check the eventsXyNt hash against a full scan (slow)
 
         // meta
         pureMode: false,            // force every 'approximation' patch off
-        profile: true,              // run the profilers in debug.js
-        deepEventProfile: true,     // per-event timing in MapProf/EvProf (costs ~2 us per event update)
+        profile: false,             // run the profilers in debug.js
+        deepEventProfile: false,    // per-event timing in MapProf/EvProf (costs ~2 us per event update)
         saveHotkey: true            // Vita Select / desktop F5 opens Scene_Save
     };
 

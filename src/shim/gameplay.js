@@ -387,6 +387,142 @@
                 var id = ce._commonEventId;
                 _ceCost[id] = (_ceCost[id] || 0) + (__native.now() - t);
             }
+
+            // --- Common events: a shared per-frame command budget ---
+            // Game_Interpreter.update() runs `while (isRunning())` and only stops at a wait, a
+            // scene change, or checkFreeze()'s 100,000-command ceiling. Fear & Hunger's parallel
+            // common events have no waits, so one update executes the entire list and restarts:
+            // CE#41 is 2,130 commands (~28 ms) and the outfit-change family (CE#39/41/42/43/44/
+            // 50/65, all gated on switch 79) is ~12,000 commands, so they are all live at once.
+            //
+            // Rate-throttling them to 1/16 kept the average tolerable but turned the cost into a
+            // ~28 ms hitch every 16 frames. Instead, run every common event every frame but stop
+            // after a shared budget of commands; an interpreter that is cut off stays running and
+            // resumes exactly where it left off on the next frame. Same work, flat frame cost.
+            var _ceCursor = 0;
+
+            // Game_Interpreter.update()'s loop with a deadline. checkFreeze() is deliberately not
+            // called: its only purpose is runaway protection, which the deadline now provides.
+            //
+            // The budget is a time budget, not a command count. Two things make command counts a
+            // bad proxy: command111 skips untaken branches by advancing _index without going
+            // through executeCommand(), so these 1,100-2,300 command lists only *execute* ~200
+            // commands per pass; and per-command cost ranges from ~13 us (CE#41) to ~180 us
+            // (CE#73) depending on the mix of scripts and image changes. A 192-command budget
+            // turned out to be roughly one full pass of a big common event per frame, i.e. ~16x
+            // the throughput of the 1/16 rate it replaced.
+            //
+            // now() is a JSI host call, so it is checked once every 4 commands. Overshoot is
+            // therefore bounded by 4 commands: a common event that completes just before the
+            // deadline lets the next one start and run up to 4 commands before its first check.
+            function _ceRun(ce, deadline) {
+                var interp = ce._interpreter;
+                if (!interp) return 0;
+                if (!interp.isRunning()) interp.setup(ce.list());
+                var n = 0;
+                while (interp.isRunning()) {
+                    if (interp.updateChild() || interp.updateWait()) break;
+                    if (global.SceneManager.isSceneChanging()) break;
+                    if (!interp.executeCommand()) break;
+                    n++;
+                    if ((n & 3) === 0 && __native.now() >= deadline) break;
+                }
+                return n;
+            }
+
+            function _ceRunProf(ce, deadline) {
+                if (!_DEEP_PROF) return _ceRun(ce, deadline);
+                var t = __native.now();
+                var n = _ceRun(ce, deadline);
+                var id = ce._commonEventId;
+                _ceCost[id] = (_ceCost[id] || 0) + (__native.now() - t);
+                return n;
+            }
+
+            // Common events that bypass the budget and run to completion every frame, from
+            // FH.flags.uncappedCommonEvents. Entries may be ids or names, e.g. [88] or ['DASH'].
+            // Cached by array identity and length, so replacing (or push/pop-ing) the array at
+            // runtime is picked up on the next frame.
+            var _uncapSrc = null, _uncapLen = -1, _uncapMap = null;
+            var _ceNames = null, _ceNamesSrc = null;
+
+            function _uncapped() {
+                var arr = FH.flags.uncappedCommonEvents;
+                var len = arr ? arr.length : 0;
+                if (global.$dataCommonEvents !== _ceNamesSrc) {
+                    // Database (re)loaded: drop the cached name lookup and the resolved ids.
+                    _ceNames = null;
+                    _ceNamesSrc = global.$dataCommonEvents;
+                    _uncapMap = null;
+                }
+                if (arr === _uncapSrc && len === _uncapLen && _uncapMap !== null) return _uncapMap;
+                var m = Object.create(null);
+                for (var i = 0; i < len; i++) {
+                    var v = arr[i];
+                    if (typeof v === 'number') {
+                        m[v] = true;
+                        continue;
+                    }
+                    if (_ceNames === null) {
+                        // The lazy CommonEvents stubs keep .name, so this does not force any
+                        // command list to load.
+                        _ceNames = Object.create(null);
+                        var all = global.$dataCommonEvents || [];
+                        for (var j = 1; j < all.length; j++) {
+                            if (all[j] && all[j].name) _ceNames[all[j].name] = j;
+                        }
+                    }
+                    var id = _ceNames[v];
+                    if (id !== undefined) m[id] = true;
+                    else console.warn('FH: uncappedCommonEvents: no common event named ' + v);
+                }
+                _uncapSrc = arr;
+                _uncapLen = len;
+                _uncapMap = m;
+                return m;
+            }
+
+            var _capCe = !!FH.flags.capCommonEvents;
+            function _updateCommonEvents(ces) {
+                var nCe = ces.length;
+                if (nCe === 0) return;
+                var uncap = _uncapped();
+                if (!_capCe) {
+                    // Previous behaviour: the uncapped list at full rate, everything else at 1/16.
+                    for (var j = 0; j < nCe; j++) {
+                        var c0 = ces[j];
+                        if (uncap[c0._commonEventId] || ((j + _vitaEvtFrame) & 15) === 0) _updCe(c0);
+                    }
+                    return;
+                }
+                // Uncapped common events run first and outside the budget (DASH by default: it is
+                // short and drives movement speed, so it must not lag behind the input).
+                for (var d = 0; d < nCe; d++) {
+                    if (uncap[ces[d]._commonEventId]) _updCe(ces[d]);
+                }
+                var ms = +FH.flags.commonEventBudgetMs;
+                if (!(ms > 0)) return;
+                var deadline = __native.now() + ms;
+                var start = _ceCursor % nCe;
+                for (var k = 0; k < nCe; k++) {
+                    var ce = ces[(start + k) % nCe];
+                    if (uncap[ce._commonEventId] || !ce._interpreter) continue;
+                    _ceRunProf(ce, deadline);
+                    if (__native.now() >= deadline) break;
+                }
+                // Hand the first turn to the next *eligible* common event. Advancing by one raw
+                // slot would give the neighbour of every skipped slot (uncapped, or switch off)
+                // two turns per cycle; advancing to whichever event last used budget would starve
+                // one that only ever received another's leftovers.
+                for (var a = 1; a <= nCe; a++) {
+                    var cand = (start + a) % nCe;
+                    var cc = ces[cand];
+                    if (!uncap[cc._commonEventId] && cc._interpreter) {
+                        _ceCursor = cand;
+                        break;
+                    }
+                }
+            }
             global.__fhEvProfTotalCalls = function() { var n = _evTotalCalls; _evTotalCalls = 0; return n; };
             // --- Per-event classification (avoids re-deriving it every frame) ---
             // The loop below used to read ~12 properties per event per frame just to decide what
@@ -575,14 +711,7 @@
                         }
                     }
                 }
-                var ces = this._commonEvents;
-                // Keep DASH (#88) at full rate and stagger the rest to 1/16 rate
-                for (var j = 0; j < ces.length; j++) {
-                    var ce = ces[j];
-                    if (ce._commonEventId === 88 || ((j + _vitaEvtFrame) & 15) === 0) {
-                        _updCe(ce);
-                    }
-                }
+                _updateCommonEvents(this._commonEvents);
             };
         }
     });
