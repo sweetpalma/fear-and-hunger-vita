@@ -43,9 +43,14 @@ Within a phase, patches run in registration order, which is manifest order. Each
 | `commonEventBudgetMs` | `4` | Milliseconds per frame shared across parallel common events (`0` disables them) |
 | `uncappedCommonEvents` | `[88]` | Common events exempt from the budget — ids or names, e.g. `[88]` or `['DASH']` |
 
+`frameCap` is the one flag that is not a JS patch: `env.js` forwards it to `__native.setFrameCap()` at load time and the native main loop in [src/main.cpp](../src/main.cpp) paces to a moving deadline. Without a cap, framerate tracks map complexity (about 48 FPS on an 86-event map against 32 on Map001), so a cap evens out how the game feels between areas. Walking speed is unaffected because `Game_CharacterBase.distancePerFrame` is already scaled by real frame delta (`speedScale`).
+
+**Pick a cap the heaviest area can actually hold.** The deadline only smooths frames that finish early; once the work exceeds the target the loop just resyncs, so a cap set slightly out of reach is the worst case -- the period then alternates between the target and the overrun, and the movement speed scaler chases it. Measured on Map075 (344 events, ~34 ms of work per frame): a 30 FPS cap gives 28.6-29.5 FPS with 1-3.7 ms of jitter, while a 25 FPS cap gives a flat 25.0 FPS with no jitter at all. `SDL_RENDERER_PRESENTVSYNC` is requested but is not effective on the Vita path (framerates such as 47.7 and 61.0 have been observed, which strict vsync could not produce), so presentation does not quantise the period for us.
+
 `capCommonEvents`, `commonEventBudgetMs` and `uncappedCommonEvents` take effect inside the `gameplay.events` patch, so they also require `throttleEvents` (and therefore `pureMode: false`): turning off event throttling restores stock MV common-event scheduling as well.
 | `verifyOccupancy` | `false` | Cross-check the `eventsXyNt` hash against a full scan (slow) |
 | `deepEventProfile` | `false` | Per-event timings in `MapProf`/`EvProf` |
+| `frameCap` | `30` | Main-loop frame cap in FPS (`0` uses the runtime default of 60) |
 | `pureMode` | `false` | Force **every** `'approximation'` patch off at once |
 | `profile` | `true` | Run the profilers in `debug.js` |
 | `saveHotkey` | `true` | Vita `Select` / desktop `F5` opens `Scene_Save` |

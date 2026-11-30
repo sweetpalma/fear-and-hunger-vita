@@ -48,12 +48,23 @@
         commonEventBudgetMs: 4,
         uncappedCommonEvents: [88], // common events that ignore the budget (e.g. for input)
 
+        // Main-loop frame cap in FPS. 0 uses the runtime default (60). Uncapped, framerate
+        // tracks map complexity (~48 FPS on an 86-event map against ~32 on Map001), so a cap
+        // evens out how the game feels between areas. Walking speed is unaffected:
+        // distancePerFrame is already scaled by real frame delta (speedScale).
+        //
+        // Pick a cap the heaviest area can actually hold: the deadline only smooths frames
+        // that finish early, so a target slightly out of reach is the worst case. Map075
+        // (344 events) needs ~34 ms/frame, where a 30 FPS cap (33.3 ms) measured 28.6-29.5
+        // FPS with 1-3.7 ms of jitter, while 25 FPS (40 ms) holds a flat 25.0 FPS.
+        frameCap: 25,
+
         // diagnostics
         verifyOccupancy: false,     // cross-check the eventsXyNt hash against a full scan (slow)
 
         // meta
         pureMode: false,            // force every 'approximation' patch off
-        profile: false,             // run the profilers in debug.js
+        profile: true,              // run the profilers in debug.js
         deepEventProfile: false,    // per-event timing in MapProf/EvProf (costs ~2 us per event update)
         saveHotkey: true            // Vita Select / desktop F5 opens Scene_Save
     };

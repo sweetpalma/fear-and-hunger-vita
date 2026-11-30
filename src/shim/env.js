@@ -52,6 +52,12 @@
     // --- Performance & Timers ---
     global.performance = { now: function() { return __native.now(); } };
 
+    // Frame cap for the native main loop (see FH.flags.frameCap). Applied here rather than
+    // as an FH.patch because it configures the runtime, not RPG Maker MV.
+    if (typeof __native.setFrameCap === 'function') {
+        __native.setFrameCap(+FH.flags.frameCap || 0);
+    }
+
     var _nextTimerId = 1;
     var _timers = {};
     var _rafQueue = [];

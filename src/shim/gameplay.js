@@ -400,6 +400,7 @@
             // after a shared budget of commands; an interpreter that is cut off stays running and
             // resumes exactly where it left off on the next frame. Same work, flat frame cost.
             var _ceCursor = 0;
+            var _cePartial = -1;   // index of the common event currently cut off part-way
 
             // Game_Interpreter.update()'s loop with a deadline. checkFreeze() is deliberately not
             // called: its only purpose is runaway protection, which the deadline now provides.
@@ -503,11 +504,34 @@
                 var ms = +FH.flags.commonEventBudgetMs;
                 if (!(ms > 0)) return;
                 var deadline = __native.now() + ms;
+
+                // Resume whatever was cut off last frame before starting anything else. A
+                // suspended Game_Interpreter keeps its command list reachable, and the lazy
+                // CommonEvents loader can only free a list that nothing references (it evicts
+                // from its own cache past 128 entries). Round-robin across partial passes left
+                // up to 69 of these 1,100-2,300 command arrays pinned at once, which is a large
+                // permanent JS-heap increase; finishing one pass before starting the next keeps
+                // it to a single list.
                 var start = _ceCursor % nCe;
+                if (_cePartial >= 0 && _cePartial < nCe) {
+                    var p = ces[_cePartial];
+                    if (p && p._interpreter && p._interpreter.isRunning() && !uncap[p._commonEventId]) {
+                        start = _cePartial;
+                    } else {
+                        _cePartial = -1;
+                    }
+                }
                 for (var k = 0; k < nCe; k++) {
-                    var ce = ces[(start + k) % nCe];
+                    var idx = (start + k) % nCe;
+                    var ce = ces[idx];
                     if (uncap[ce._commonEventId] || !ce._interpreter) continue;
-                    _ceRunProf(ce, deadline);
+                    var used = _ceRunProf(ce, deadline);
+                    if (used > 0 && ce._interpreter.isRunning()) {
+                        // Cut off part-way: come back to this one before any other.
+                        _cePartial = idx;
+                        return;
+                    }
+                    if (_cePartial === idx) _cePartial = -1;
                     if (__native.now() >= deadline) break;
                 }
                 // Hand the first turn to the next *eligible* common event. Advancing by one raw
@@ -641,6 +665,9 @@
             global.Game_Map.prototype.setupEvents = function() {
                 _origClsSetupEvents.call(this);
                 _clsReset();
+                // _commonEvents is rebuilt too, so the saved indices no longer mean anything.
+                _ceCursor = 0;
+                _cePartial = -1;
             };
 
             function _settled(ev) {

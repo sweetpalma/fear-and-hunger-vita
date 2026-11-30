@@ -274,6 +274,8 @@ int main(int argc, char** argv) {
     int frame = 0;
     double virtual_ms = platform::now_ms();
     double last_fps_ms = platform::now_ms();
+    double next_frame_ms = platform::now_ms();
+    int late_frames = 0;
     bool stick_left = false, stick_right = false, stick_up = false, stick_down = false;
 
 #ifdef PLATFORM_VITA
@@ -371,11 +373,30 @@ int main(int argc, char** argv) {
                 platform::log_info("Heartbeat: frame=%d fps=%.1f", frame, fps);
                 last_fps_ms = tnow;
             }
-            // Pace to ~60 FPS when running faster than 16.6ms/frame
-            if (frame_dt < 16.0) {
-                SDL_Delay(static_cast<uint32_t>(16.0 - frame_dt));
+            // Deadline-based pacing. Sleeping for (target - work) adds the sleep on top of
+            // however long the frame took, so the period drifts with the workload; pacing to a
+            // moving deadline instead keeps a steady cadence. At 60 Hz this matters: without a
+            // cap, 31-37 FPS lands on two or three vblanks inconsistently, which reads as
+            // judder. A cap of 30 holds a constant two-vblank cadence.
+            double cap = platform::frame_cap();
+            double target_ms = (cap > 0.0) ? (1000.0 / cap) : 16.6667;
+            next_frame_ms += target_ms;
+            double after_ms = platform::now_ms();
+            if (after_ms < next_frame_ms) {
+                SDL_Delay(static_cast<uint32_t>(next_frame_ms - after_ms));
+                late_frames = 0;
             } else {
-                SDL_Delay(1);
+                // Overran the deadline: resync instead of accumulating debt, which would
+                // otherwise be repaid as a burst of short frames.
+                next_frame_ms = after_ms;
+                // Yielding 1ms on every late frame makes a marginally-late frame worse and
+                // alternates the period between the target and target+1ms, which the movement
+                // speed scaler then chases. Yield periodically instead, just often enough to
+                // keep the audio callback and the image-loader workers fed.
+                if (++late_frames >= 8) {
+                    late_frames = 0;
+                    SDL_Delay(1);
+                }
             }
         } else {
             virtual_ms += 16.6667;

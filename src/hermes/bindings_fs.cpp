@@ -30,6 +30,11 @@ void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self)
         return jsi::Value(platform::now_ms());
     });
 
+    bind_fn(rt, native, "setFrameCap", 1, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        platform::set_frame_cap(count >= 1 ? to_num(rt, args[0], 0.0) : 0.0);
+        return jsi::Value::undefined();
+    });
+
     bind_fn(rt, native, "memUsageMB", 0, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {
         auto info = rt.instrumentation().getHeapInfo(false);
         auto it = info.find("hermes_allocatedBytes");

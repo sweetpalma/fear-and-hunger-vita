@@ -25,4 +25,9 @@ double now_ms();
 void log_info(const char* fmt, ...);
 void log_error(const char* fmt, ...);
 
+// Target frames per second for the main loop. 0 means "use the runtime default"
+// (60). Set from JS via __native.setFrameCap (FH.flags.frameCap).
+void set_frame_cap(double fps);
+double frame_cap();
+
 } // namespace platform

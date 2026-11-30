@@ -413,6 +413,27 @@ double now_ms() {
     return std::chrono::duration<double, std::milli>(dt).count();
 }
 
+static double g_frame_cap = 0.0;
+
+void set_frame_cap(double fps) {
+    // Clamped to something sane: a cap below 10 would make the game unplayable and
+    // one above 60 cannot be presented on the Vita's 60 Hz display anyway.
+    if (!(fps > 0.0)) {
+        g_frame_cap = 0.0;
+    } else if (fps < 10.0) {
+        g_frame_cap = 10.0;
+    } else if (fps > 60.0) {
+        g_frame_cap = 60.0;
+    } else {
+        g_frame_cap = fps;
+    }
+    log_info("Frame cap set to %.1f FPS%s", g_frame_cap, g_frame_cap == 0.0 ? " (runtime default)" : "");
+}
+
+double frame_cap() {
+    return g_frame_cap;
+}
+
 void log_info(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
