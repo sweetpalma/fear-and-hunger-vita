@@ -391,7 +391,12 @@
         var children = node.children;
         if (children && children.length > 0) {
             for (var i = 0; i < children.length; i++) {
-                _renderNode(children[i], nx, ny, nsx, nsy, curAlpha);
+                // Skip invisible children here rather than in the callee: a dense map keeps
+                // ~110 culled Sprite_Characters in the tilemap, and this saves a call plus the
+                // entry checks for each of them every frame.
+                var child = children[i];
+                if (!child || !child.visible) continue;
+                _renderNode(child, nx, ny, nsx, nsy, curAlpha);
             }
         }
     }

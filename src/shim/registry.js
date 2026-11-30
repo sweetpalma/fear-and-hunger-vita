@@ -44,27 +44,28 @@
         gpuLighting: true,          // native lightmap instead of TerraxLighting
         pluginDisables: true,       // skip heavy PC-only plugin work
         lazyCharacterSprites: true, // no Sprite_Character for events without a graphic
+        // Detach culled character sprites from the tilemap so neither updateTransform nor the
+        // renderer's scene walk visits them. visible=false already stops them drawing; this
+        // removes the traversal cost too (~110 of 155 sprites off screen on a 280-event map).
+        pruneSceneGraph: true,
         capCommonEvents: true,      // shared per-frame time budget instead of 1/16 rate
-        commonEventBudgetMs: 4,
+
+        // common event capping
+        commonEventBudgetMs: 2,     // max time to spend on common events per frame (0 = no cap)
+        commonEventBoostMs: 10,     // max time to spend on common events for a few frames after a real change
+        commonEventBoostFrames: 45, // number of frames to keep the boost after a real change
         uncappedCommonEvents: [88], // common events that ignore the budget (e.g. for input)
 
-        // Main-loop frame cap in FPS. 0 uses the runtime default (60). Uncapped, framerate
-        // tracks map complexity (~48 FPS on an 86-event map against ~32 on Map001), so a cap
-        // evens out how the game feels between areas. Walking speed is unaffected:
-        // distancePerFrame is already scaled by real frame delta (speedScale).
-        //
-        // Pick a cap the heaviest area can actually hold: the deadline only smooths frames
-        // that finish early, so a target slightly out of reach is the worst case. Map075
-        // (344 events) needs ~34 ms/frame, where a 30 FPS cap (33.3 ms) measured 28.6-29.5
-        // FPS with 1-3.7 ms of jitter, while 25 FPS (40 ms) holds a flat 25.0 FPS.
-        frameCap: 25,
+        // frame capping
+        frameCap: 30,
+        frameCapScenes: ['Scene_Map'],
 
         // diagnostics
         verifyOccupancy: false,     // cross-check the eventsXyNt hash against a full scan (slow)
 
         // meta
         pureMode: false,            // force every 'approximation' patch off
-        profile: true,              // run the profilers in debug.js
+        profile: false,             // run the profilers in debug.js
         deepEventProfile: false,    // per-event timing in MapProf/EvProf (costs ~2 us per event update)
         saveHotkey: true            // Vita Select / desktop F5 opens Scene_Save
     };

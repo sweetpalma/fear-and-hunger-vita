@@ -224,6 +224,45 @@
     });
 
     FH.patch({
+        id: 'gameplay.frame-cap',
+        phase: 'onload',
+        requires: ['SceneManager'],
+        kind: 'approximation',
+        patches: ['Scene_Base.prototype.start']
+    }, function () {
+        // The frame cap exists to even out pacing on dense maps, where a frame already costs
+        // 25-35 ms. Applying it to every scene was wrong: RPG Maker MV times battle
+        // animations, action sequences, window open/close and message speed in *frames*, and
+        // unlike map movement (gameplay.speed-scale) none of that is compensated for frame
+        // delta. A battle frame costs only 13-19 ms, so capping battle to 30 FPS made every
+        // animation there take twice as long in wall-clock terms.
+        //
+        // So the cap is applied only to the scenes listed in FH.flags.frameCapScenes;
+        // everything else runs uncapped and keeps MV's intended 60 FPS timing.
+        if (typeof global.Scene_Base !== 'function' || typeof __native.setFrameCap !== 'function') {
+            return;
+        }
+        var names = Object.create(null);
+        var list = FH.flags.frameCapScenes || [];
+        for (var i = 0; i < list.length; i++) names[list[i]] = true;
+
+        var applied = -1;
+        function _applyCap(scene) {
+            var ctor = scene && scene.constructor;
+            var fps = (ctor && names[ctor.name]) ? (+FH.flags.frameCap || 0) : 0;
+            if (fps === applied) return;
+            applied = fps;
+            __native.setFrameCap(fps);
+        }
+
+        var _origSceneStart = global.Scene_Base.prototype.start;
+        global.Scene_Base.prototype.start = function() {
+            _origSceneStart.call(this);
+            _applyCap(this);
+        };
+    });
+
+    FH.patch({
         id: 'gameplay.character-move',
         phase: 'onload',
         kind: 'transparent',
@@ -295,7 +334,9 @@
             'Game_Map.prototype.setupEvents',
             'Game_CharacterBase.prototype.setImage',
             'Game_CharacterBase.prototype.requestAnimation',
-            'Game_Character.prototype.requestBalloon'
+            'Game_Character.prototype.requestBalloon',
+            // owned by 'gameplay.map-refresh'; decorated here to detect real state changes
+            'Game_Switches.prototype.setValue'
         ],
         patches: [
             'Game_Map.prototype.events',
@@ -309,7 +350,10 @@
             'Game_CharacterBase.prototype.jump',
             'Game_CharacterBase.prototype.moveStraight',
             'Game_CharacterBase.prototype.moveDiagonally',
-            'Game_CharacterBase.prototype.setStepAnime'
+            'Game_CharacterBase.prototype.setStepAnime',
+            'Game_SelfSwitches.prototype.setValue',
+            'Game_Battler.prototype.addState',
+            'Game_Battler.prototype.removeState'
         ]
     }, function () {
         // Distance-based throttling for Game_Map.updateEvents (no per-event JSI timer overhead!)
@@ -483,6 +527,81 @@
                 return m;
             }
 
+            // --- Budget boost after a real game-state change ---
+            // The outfit-change common events are pollers: CE#41 alone tests 63 switches and
+            // 30 actor states, then calls setCharacterImage/setFaceImage/setBattlerImage. The
+            // limb-loss flags are switches (mercenary_leg1, guard1_R_leg, ...), so a scripted
+            // dismemberment only shows up once the poller's cycle reaches it. At the idle
+            // budget that cycle takes ~2 s, which made sprite changes visibly lag.
+            //
+            // So a real change to a switch, variable, self switch or actor state raises the
+            // budget for a short window, finishing the poll cycle in ~0.4 s. Steady-state
+            // polling cannot retrigger it: the writes a poller makes are no-ops, and the
+            // before/after comparison below only fires when a value actually changed.
+            // Deliberately NOT triggered by variable writes. Six parallel common events are
+            // timers that add to or subtract from a variable on every pass (CE#148 TIMER,
+            // CE#231 TIMER_buckman, CE#223 God_prayers, CE#288 TORCH_TIMER, CE#213
+            // CUBE-COOLDOWN, CE#82 Demon Baby_GROWING), so a variable-sensitive trigger holds
+            // the boost on permanently and costs the whole difference between the two budgets.
+            // The flags that drive sprite changes are switches, and a poller's switch writes
+            // are no-ops (MV's command 121 assigns a fixed value; there is no toggle), so
+            // switches, self switches and real state changes are safe triggers.
+            var _boostFrames = 0;
+            var _boostOnFrames = 0, _boostTotalFrames = 0;
+
+            function _bumpBoost() {
+                // Does not extend an already-running boost: one change gives exactly one
+                // window, so a burst of writes during a cutscene cannot stack indefinitely.
+                if (_boostFrames > 0) return;
+                _boostFrames = +FH.flags.commonEventBoostFrames || 0;
+            }
+
+            function _hookStateWrite(proto, name) {
+                if (!proto || typeof proto[name] !== 'function') return;
+                var orig = proto[name];
+                proto[name] = function(id) {
+                    var data = this._data;
+                    var before = data ? data[id] : undefined;
+                    var r = orig.apply(this, arguments);
+                    data = this._data;
+                    if (data && data[id] !== before) _bumpBoost();
+                    return r;
+                };
+            }
+            function _hookSelfSwitch(proto, name) {
+                if (!proto || typeof proto[name] !== 'function') return;
+                var orig = proto[name];
+                proto[name] = function(key, value) {
+                    var before = this.value ? this.value(key) : undefined;
+                    var r = orig.apply(this, arguments);
+                    if (this.value && this.value(key) !== before) _bumpBoost();
+                    return r;
+                };
+            }
+            function _hookStateChange(proto, name) {
+                if (!proto || typeof proto[name] !== 'function') return;
+                var orig = proto[name];
+                proto[name] = function(stateId) {
+                    var before = this.isStateAffected ? this.isStateAffected(stateId) : undefined;
+                    var r = orig.apply(this, arguments);
+                    if (this.isStateAffected && this.isStateAffected(stateId) !== before) _bumpBoost();
+                    return r;
+                };
+            }
+            _hookStateWrite(global.Game_Switches && global.Game_Switches.prototype, 'setValue');
+            _hookSelfSwitch(global.Game_SelfSwitches && global.Game_SelfSwitches.prototype, 'setValue');
+            _hookStateChange(global.Game_Battler && global.Game_Battler.prototype, 'addState');
+            _hookStateChange(global.Game_Battler && global.Game_Battler.prototype, 'removeState');
+
+            // Duty cycle, so a pathological trigger is visible in the next log instead of
+            // silently costing frame time. Reported by debug.js as ceBoost=NN%.
+            global.__fhCeBoostDuty = function() {
+                var pct = _boostTotalFrames > 0 ? (100 * _boostOnFrames / _boostTotalFrames) : 0;
+                _boostOnFrames = 0;
+                _boostTotalFrames = 0;
+                return pct;
+            };
+
             var _capCe = !!FH.flags.capCommonEvents;
             function _updateCommonEvents(ces) {
                 var nCe = ces.length;
@@ -502,6 +621,13 @@
                     if (uncap[ces[d]._commonEventId]) _updCe(ces[d]);
                 }
                 var ms = +FH.flags.commonEventBudgetMs;
+                _boostTotalFrames++;
+                if (_boostFrames > 0) {
+                    _boostFrames--;
+                    _boostOnFrames++;
+                    var boost = +FH.flags.commonEventBoostMs;
+                    if (boost > ms) ms = boost;
+                }
                 if (!(ms > 0)) return;
                 var deadline = __native.now() + ms;
 

@@ -36,7 +36,15 @@
             'Scene_Map.prototype.updateChildren',
             'SceneManager.updateInputData',
             'SceneManager.changeScene',
-            'Scene_Map.prototype.update'
+            'Scene_Map.prototype.update',
+            'Game_Map.prototype.refreshIfNeeded',
+            'Game_Map.prototype.updateScroll',
+            'Game_Map.prototype.updateParallax',
+            'Game_Player.prototype.updateDashing',
+            'Game_Player.prototype.moveByInput',
+            'Game_Player.prototype.updateScroll',
+            'Game_Player.prototype.updateNonmoving',
+            'Game_Player.prototype.updateEncounterCount'
         ]
     }, function () {
         // Breakdown profiler for Scene_Map.update (find where the remaining ~74ms is spent)
@@ -80,7 +88,18 @@
             _wrapProf('Game_Map', 'updateEvents', 'events+ce');
             _wrapProf('Game_Map', 'updateInterpreter', 'mapInterp');
             _wrapProf('Game_Map', 'updateVehicles', 'vehicles');
+            // Splits the part of Game_Map.update that the four labels above do not cover
+            // (measured at 4.1 ms on a 280-event map, previously unattributed).
+            _wrapProf('Game_Map', 'refreshIfNeeded', 'mapRefresh');
+            _wrapProf('Game_Map', 'updateScroll', 'mapScroll');
+            _wrapProf('Game_Map', 'updateParallax', 'parallax');
             _wrapProf('Game_Player', 'update', 'player');
+            // Splits Game_Player.update, which costs 2.7 ms for a single character.
+            _wrapProf('Game_Player', 'updateDashing', 'plDash');
+            _wrapProf('Game_Player', 'moveByInput', 'plInput');
+            _wrapProf('Game_Player', 'updateScroll', 'plScroll');
+            _wrapProf('Game_Player', 'updateNonmoving', 'plNonmoving');
+            _wrapProf('Game_Player', 'updateEncounterCount', 'plEncounter');
             _wrapProf('Game_Screen', 'update', 'screen');
             _wrapProf('Game_Timer', 'update', 'timer');
             _wrapProf('Game_Party', 'onPlayerWalk', 'onWalk');
@@ -115,7 +134,9 @@
                 for (var k in _mp.t) parts.push(k + '=' + (_mp.t[k] / n).toFixed(1));
                 var nEv = ($gameMap && $gameMap.events) ? $gameMap.events().length : 0;
                 var calls = (global.__fhEvProfTotalCalls ? global.__fhEvProfTotalCalls() : 0) / n;
-                console.log('MapProf (inclusive ms/frame, ' + nEv + ' events, ' + calls.toFixed(0) + ' ev.update/f): ' + parts.join(' '));
+                var boost = global.__fhCeBoostDuty ? global.__fhCeBoostDuty() : -1;
+                console.log('MapProf (inclusive ms/frame, ' + nEv + ' events, ' + calls.toFixed(0) +
+                    ' ev.update/f' + (boost >= 0 ? ', ceBoost=' + boost.toFixed(0) + '%' : '') + '): ' + parts.join(' '));
                 var ep = global.__fhEvProf, rows = [];
                 for (var id in ep.cost) rows.push([id, ep.cost[id], ep.calls[id], ep.trig[id]]);
                 rows.sort(function(a, b) { return b[1] - a[1]; });

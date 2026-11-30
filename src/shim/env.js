@@ -52,11 +52,9 @@
     // --- Performance & Timers ---
     global.performance = { now: function() { return __native.now(); } };
 
-    // Frame cap for the native main loop (see FH.flags.frameCap). Applied here rather than
-    // as an FH.patch because it configures the runtime, not RPG Maker MV.
-    if (typeof __native.setFrameCap === 'function') {
-        __native.setFrameCap(+FH.flags.frameCap || 0);
-    }
+    // The frame cap is applied per scene by 'gameplay.frame-cap' (see FH.flags.frameCap and
+    // frameCapScenes), not globally: only the dense map scenes need it, and capping the
+    // frame-timed UI and battle scenes would halve their animation speed. Boot runs uncapped.
 
     var _nextTimerId = 1;
     var _timers = {};

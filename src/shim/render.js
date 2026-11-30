@@ -188,32 +188,96 @@
         phase: 'onload',
         flag: 'cullSprites',
         kind: 'approximation',
-        patches: ['Sprite_Character.prototype.update']
+        patches: ['Sprite_Character.prototype.update']   // detach/attach uses Container.add/removeChild
     }, function () {
         // Unified viewport culling + 30Hz stationary throttle for Sprite_Character events
         if (typeof global.Sprite_Character === 'function') {
             var _origSprCharUpdate = global.Sprite_Character.prototype.update;
             var _sprCharTick = 0;
+            // Captured once: Graphics.frameCount drives the off-screen re-test stagger. If it
+            // is somehow unavailable the throttle is simply disabled rather than risking a
+            // TypeError in a per-sprite, per-frame path.
+            var MVGraphics = global.Graphics;
+            var _offThrottle = !!(MVGraphics && typeof MVGraphics.frameCount === 'number');
+
+            // --- Scene-graph pruning ---
+            // visible = false already stops a sprite being drawn, but both
+            // PIXI.Container.updateTransform and the renderer's _renderNode still walk it every
+            // frame. On a 280-event map ~110 of the 155 character sprites are off screen, and
+            // that traversal is most of the measured 1.7ms xform + 4.6ms walk+draw for only
+            // ~16 actual draws. Detaching a culled sprite from the tilemap removes it from both
+            // walks; Spriteset_Map.update iterates _characterSprites rather than the scene
+            // graph, so a detached sprite still updates and can re-attach itself.
+            var _prune = !!FH.flags.pruneSceneGraph;
+
+            function _detach(sprite) {
+                if (!_prune) return;
+                var parent = sprite.parent;
+                if (!parent) return;
+                sprite._fhParent = parent;
+                parent.removeChild(sprite);
+            }
+
+            function _attach(sprite) {
+                if (!_prune) return;
+                var parent = sprite._fhParent;
+                if (!parent || sprite.parent === parent) return;
+                parent.addChild(sprite);
+                // Draw order comes from Tilemap._sortChildren, which the shim throttles to
+                // every 8th frame; reset the counter so the newly visible sprite is sorted into
+                // place on the next call rather than up to 8 frames later.
+                if (parent._vitaSortTick !== undefined) parent._vitaSortTick = 0;
+                if (parent._tilemap && parent._tilemap._vitaSortTick !== undefined) {
+                    parent._tilemap._vitaSortTick = 0;
+                }
+            }
             global.Sprite_Character.prototype.update = function() {
                 var ch = this._character;
                 if (ch && ch._eventId !== undefined && this._vitaInited && global.$gameMap) {
-                    var noAnim = (!this._animationSprites || this._animationSprites.length === 0) && !this._balloonSprite;
-                    // Fast-skip invisible trigger/light events that have no graphic and no active balloon/animation
-                    if (!ch._characterName && !ch._tileId && !this._characterName && !this._tileId &&
-                        !ch._balloonId && !ch._animationId && noAnim) {
-                        this.visible = false;
+                    // Already off-screen and invisible: re-test only every 4th frame, staggered
+                    // by event id. The camera moves at most ~0.25 tiles/frame and the viewport
+                    // test below carries a 2-tile margin, so a sprite cannot come into view
+                    // unnoticed; a fresh spriteset (_vitaInited false) always takes the full path.
+                    if (this._fhOffScreen && _offThrottle &&
+                        ((ch._eventId + MVGraphics.frameCount) & 3) !== 0) {
                         return;
                     }
                     var map = global.$gameMap;
                     var dx = ch._realX - map._displayX;
                     var dy = ch._realY - map._displayY;
+                    var noAnim = (!this._animationSprites || this._animationSprites.length === 0) && !this._balloonSprite;
                     if ((dx < -2 || dx > 19 || dy < -2 || dy > 15) && noAnim) {
+                        this.visible = false;
+                        if (!this._fhOffScreen) {
+                            this._fhOffScreen = true;
+                            _detach(this);
+                        }
+                        return;
+                    }
+                    var justAppeared = false;
+                    if (this._fhOffScreen) {
+                        this._fhOffScreen = false;
+                        _attach(this);
+                        // Take the full path this frame: visible is only restored by
+                        // Sprite_Base.updateVisibility, so returning early via the stationary
+                        // throttle below would leave the sprite attached but invisible for up
+                        // to four frames.
+                        justAppeared = true;
+                    }
+                    // Invisible trigger/light events with no graphic and no balloon/animation.
+                    // Tested *after* the cheap viewport check rather than before it: since
+                    // render.lazy-character-sprites stopped creating sprites for events with no
+                    // graphic on any page, this branch almost never fires, so paying its six
+                    // property reads for every sprite every frame was pure overhead.
+                    if (!ch._characterName && !ch._tileId && !this._characterName && !this._tileId &&
+                        !ch._balloonId && !ch._animationId && noAnim) {
                         this.visible = false;
                         return;
                     }
                     // For stationary visible events, update screen X/Y every frame (smooth scrolling)
                     // and full bitmap/frame/animation logic every 2nd frame (animated) or 4th frame (static).
-                    if (!ch.isMoving() && !ch.isJumping() && noAnim && !ch._balloonId && !ch._animationId) {
+                    if (!justAppeared && !ch.isMoving() && !ch.isJumping() && noAnim &&
+                        !ch._balloonId && !ch._animationId) {
                         var mask = ch._stepAnime ? 1 : 3;
                         if (((ch._eventId + (++_sprCharTick)) & mask) !== 0) {
                             if (!map.isLoopHorizontal() && !map.isLoopVertical()) {

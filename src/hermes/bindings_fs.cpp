@@ -30,6 +30,22 @@ void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self)
         return jsi::Value(platform::now_ms());
     });
 
+    // GC counters, to test whether collection pauses are behind the frame-time jitter that
+    // survives the frame cap. Uses the same getHeapInfo map as memUsageMB above rather than
+    // getRecordedGCStats(), which would need GCConfig::withShouldRecordStats at startup.
+    bind_fn(rt, native, "gcInfo", 0, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {
+        auto info = rt.instrumentation().getHeapInfo(false);
+        auto get = [&info](const char* key) -> double {
+            auto it = info.find(key);
+            return it != info.end() ? static_cast<double>(it->second) : 0.0;
+        };
+        jsi::Object out(rt);
+        out.setProperty(rt, "collections", jsi::Value(get("hermes_numCollections")));
+        out.setProperty(rt, "heapMB", jsi::Value(get("hermes_heapSize") / (1024.0 * 1024.0)));
+        out.setProperty(rt, "allocMB", jsi::Value(get("hermes_allocatedBytes") / (1024.0 * 1024.0)));
+        return jsi::Value(rt, out);
+    });
+
     bind_fn(rt, native, "setFrameCap", 1, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
         platform::set_frame_cap(count >= 1 ? to_num(rt, args[0], 0.0) : 0.0);
         return jsi::Value::undefined();
