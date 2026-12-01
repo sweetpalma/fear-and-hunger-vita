@@ -413,6 +413,16 @@
     var _renProf = { frames: 0, xform: 0, begin: 0, walk: 0, end: 0, draws: 0 };
     NativeRenderer.prototype.render = function(stage, renderTexture) {
         if (renderTexture) return; // offscreen snapshot skipped for now
+        if (!FH.flags.profile) {
+            // Production path: no timers, no log. Same calls as the profiled path below.
+            if (stage && typeof stage.updateTransform === 'function') {
+                stage.updateTransform();
+            }
+            __native.renderBegin();
+            _renderNode(stage, 0, 0, 1, 1, 1);
+            __native.renderEnd();
+            return;
+        }
         var t0 = __native.now();
         if (stage && typeof stage.updateTransform === 'function') {
             stage.updateTransform();
