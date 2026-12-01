@@ -115,7 +115,7 @@
                             var battleXfer = (fromName === 'Scene_Battle' || toName === 'Scene_Battle');
                             var mapXfer = (fromName === 'Scene_Map' && toName === 'Scene_Map');
                             var canvasLimit = mapXfer ? 44 : 52;
-                            if (battleXfer || __native.memUsageMB() > 28 || __native.canvasStats().mb > canvasLimit) {
+                            if (battleXfer || __native.memUsageMB() > 36 || __native.canvasStats().mb > canvasLimit) {
                                 needGc = true;
                             }
                         }
