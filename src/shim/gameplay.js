@@ -162,9 +162,14 @@
             // The update/render split has to be timed inline (a wrapper only sees the
             // whole call), so it is gated on FH.flags.profile. t0 is always needed:
             // the speed scale is derived from it.
-            var _perfFrames = 0, _perfUpdMs = 0, _perfRenMs = 0;
+            var _perfFrames = 0, _perfUpdMs = 0, _perfRenMs = 0, _perfUpdMax = 0;
             var _lastFrameMs = __native.now();
             var PROF = !!FH.flags.profile;
+            // GC attribution. collections/60f alone does not say what GC costs, and a mean
+            // update time alone cannot tell a flat per-write tax (write barriers) from
+            // periodic pauses. The pair does: pauses show up as updMax >> update.
+            var _gcAvail = PROF && typeof __native.gcInfo === 'function';
+            var _gcPrevCollections = _gcAvail ? __native.gcInfo().collections : 0;
             global._vitaSpeedScale = 1.0;
             SceneManager.updateMain = function() {
                 var t0 = __native.now();
@@ -187,7 +192,9 @@
                 var t1 = __native.now();
                 this.renderScene();
                 var t2 = __native.now();
-                _perfUpdMs += (t1 - t0);
+                var updMs = t1 - t0;
+                _perfUpdMs += updMs;
+                if (updMs > _perfUpdMax) _perfUpdMax = updMs;
                 _perfRenMs += (t2 - t1);
                 _perfFrames++;
                 if (_perfFrames >= 60) {
@@ -204,9 +211,18 @@
                         }
                         waitInfo = ' [WAITING: started=' + !!this._sceneStarted + ' mapLoaded=' + !!(this._scene._mapLoaded) + ' pendingImgs=' + pending.slice(0, 5).join(',') + ']';
                     }
+                    var gcInfoStr = '';
+                    if (_gcAvail) {
+                        var gi = __native.gcInfo();
+                        gcInfoStr = ' gc=' + (gi.collections - _gcPrevCollections) + '/60f' +
+                            ' heap=' + gi.heapMB.toFixed(1) + 'MB' +
+                            ' live=' + gi.allocMB.toFixed(1) + 'MB';
+                        _gcPrevCollections = gi.collections;
+                    }
                     console.log('Perf (' + sname + '): update=' + (_perfUpdMs / _perfFrames).toFixed(1) +
-                        'ms render=' + (_perfRenMs / _perfFrames).toFixed(1) + 'ms' + waitInfo);
-                    _perfFrames = 0; _perfUpdMs = 0; _perfRenMs = 0;
+                        'ms(max ' + _perfUpdMax.toFixed(1) + 'ms) render=' + (_perfRenMs / _perfFrames).toFixed(1) +
+                        'ms' + gcInfoStr + waitInfo);
+                    _perfFrames = 0; _perfUpdMs = 0; _perfRenMs = 0; _perfUpdMax = 0;
                 }
                 this.requestUpdate();
             };
@@ -221,6 +237,55 @@
                     return Math.max(1, Math.round(_origAnimWait.call(this) / (global._vitaSpeedScale || 1.0)));
                 };
             }
+    });
+
+    FH.patch({
+        id: 'gameplay.interpreter-dispatch',
+        phase: 'onload',
+        flag: 'fastInterpreter',
+        kind: 'transparent',
+        patches: ['Game_Interpreter.prototype.executeCommand']
+    }, function () {
+        // Vanilla executeCommand builds 'command' + command.code on *every* command it runs,
+        // then looks that name up twice (once for the typeof guard, once to call it). The
+        // string is fresh each time, so Hermes has to intern it into a SymbolID before either
+        // lookup can happen. Map183 runs hundreds to low thousands of commands per frame
+        // (event #148 alone is a 447-command unconditional parallel process, CE#41 is 2130
+        // commands), so that is hundreds of throwaway strings, interns and duplicated lookups
+        // per frame inside the ~11 ms/frame 'events+ce' bucket.
+        //
+        // Cache the name per code and read the method once. Semantics are unchanged: the
+        // typeof guard still sees exactly what would be called, and fn.call(this) is identical
+        // to this[methodName]() for a method found on the prototype chain. The lookup stays
+        // dynamic on purpose -- plugins wrap commandNNN (YEP wraps command356 and others), and
+        // some do it per instance, so resolving a code -> function table up front would go
+        // stale. Caching only the name keeps all of that working.
+        if (typeof global.Game_Interpreter !== 'function') return;
+
+        var _cmdNames = [];
+
+        global.Game_Interpreter.prototype.executeCommand = function() {
+            var command = this.currentCommand();
+            if (command) {
+                this._params = command.parameters;
+                this._indent = command.indent;
+                var code = command.code;
+                var methodName = _cmdNames[code];
+                if (methodName === undefined) {
+                    methodName = _cmdNames[code] = 'command' + code;
+                }
+                var fn = this[methodName];
+                if (typeof fn === 'function') {
+                    if (!fn.call(this)) {
+                        return false;
+                    }
+                }
+                this._index++;
+            } else {
+                this.terminate();
+            }
+            return true;
+        };
     });
 
     FH.patch({

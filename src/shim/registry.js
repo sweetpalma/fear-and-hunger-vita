@@ -32,6 +32,7 @@
         lazyData: true,             // split Troops/CommonEvents loading
         mapCache: true,             // $dataMap LRU + lazy event command lists
         fastJsonEx: true,           // allocation-light JsonEx encode/decode
+        fastInterpreter: true,      // cached command-code -> method name dispatch
         gpuTilemap: true,           // hand tile data straight to the GPU renderer
         fastPathfinding: true,      // O(1) spatial hash for A* occupancy
         bitmapDedup: true,          // avoid _image -> __canvas duplication
@@ -61,8 +62,8 @@
 
         // meta
         pureMode: false,            // force every 'approximation' patch off
-        profile: false,             // run the profilers in debug.js
-        deepEventProfile: false,    // per-event timing in MapProf/EvProf (costs ~2 us per event update)
+        profile: true,              // run the profilers in debug.js
+        deepEventProfile: true,     // per-event timing in MapProf/EvProf (costs ~2 us per event update)
         saveHotkey: true            // Vita Select / desktop F5 opens Scene_Save
     };
 
