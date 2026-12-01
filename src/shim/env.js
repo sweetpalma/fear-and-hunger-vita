@@ -52,9 +52,12 @@
     // --- Performance & Timers ---
     global.performance = { now: function() { return __native.now(); } };
 
-    // The frame cap is applied per scene by 'gameplay.frame-cap' (see FH.flags.frameCap and
-    // frameCapScenes), not globally: only the dense map scenes need it, and capping the
-    // frame-timed UI and battle scenes would halve their animation speed. Boot runs uncapped.
+    // One cap for the whole run, set here rather than per scene: gameplay.speed-scale and
+    // gameplay.ui-speed-scale compensate the frame-timed movement, UI and animation timers
+    // from real frame delta, so there is no longer a scene that needs exempting.
+    if (typeof __native.setFrameCap === 'function') {
+        __native.setFrameCap(+FH.flags.frameCap || 0);
+    }
 
     var _nextTimerId = 1;
     var _timers = {};

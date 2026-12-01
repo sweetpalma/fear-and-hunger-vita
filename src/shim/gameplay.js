@@ -143,7 +143,6 @@
         id: 'gameplay.speed-scale',
         phase: 'onload',
         requires: ['SceneManager'],
-        flag: 'speedScale',
         kind: 'approximation',
         patches: [
             'Scene_Base.prototype.fadeSpeed',
@@ -240,6 +239,255 @@
     });
 
     FH.patch({
+        id: 'gameplay.ui-speed-scale',
+        phase: 'onload',
+        requires: ['Window', 'Window_Base'],
+        kind: 'approximation',
+        patches: [
+            'Window.prototype.update',
+            'Window_Base.prototype.updateOpen',
+            'Window_Base.prototype.updateClose',
+            'Window_Message.prototype.updateMessage',
+            'Window_Message.prototype.updateWait',
+            'Window_ScrollText.prototype.scrollSpeed',
+            'Sprite_Balloon.prototype.update',
+            'Sprite_Animation.prototype.setupRate',
+            'Sprite_Damage.prototype.update',
+            'Window_BattleLog.prototype.updateWaitCount',
+            'Sprite_Battler.prototype.startMove',
+            'Sprite_Actor.prototype.motionSpeed',
+            'Sprite_StateIcon.prototype.animationWait',
+            'Sprite_StateOverlay.prototype.animationWait',
+            'Sprite_Weapon.prototype.animationWait',
+            'Sprite_Enemy.prototype.updateEffect'
+        ]
+    }, function () {
+        // MV times window open/close, message typing and balloons in *frames*, so a 30 FPS
+        // cap doubles all of them in wall-clock terms: a window takes 8 frames to open
+        // either way, 133 ms at 60 FPS and 267 ms at 30.
+        //
+        // Keyed off the same smoothed delta movement uses (_vitaSpeedScale) rather than off
+        // FH.flags.frameCap, for two reasons: a map running *below* its cap gets sped up by
+        // what it actually lost rather than by what it was supposed to hit, and with
+        // frameCap = 0 the scale settles at 1.0 so every call below is a no-op -- the patch
+        // costs nothing when frames are already on time, and still compensates a heavy map
+        // that drops to 32 FPS on its own.
+        //
+        // Only *self-contained* animations are scaled: each finishes on its own terms and
+        // the interpreter waits on that animation's own state (isOpen, isBalloonPlaying,
+        // the message window's). Deliberately NOT scaled are Game_Screen fades/tone/
+        // shake/zoom, Game_Picture moves and the Wait command -- those are author-timed in
+        // frames and routinely run *alongside* a fixed Wait, so scaling one side and not
+        // the other would desync scripted sequences.
+        function _scale() {
+            var s = global._vitaSpeedScale || 1.0;
+            return s > 1.0 ? s : 1.0;
+        }
+
+        // Cursor blink and the message pause sign both derive from _animationCount, which
+        // is only ever read as '% 40' or 'Math.floor(/16)', so a fractional value is fine.
+        // Scale whatever the original added rather than assuming it added exactly 1, so a
+        // plugin that changes the step keeps working.
+        var _origWindowUpdate = global.Window.prototype.update;
+        global.Window.prototype.update = function() {
+            var before = this._animationCount;
+            _origWindowUpdate.call(this);
+            var step = this._animationCount - before;
+            if (step > 0) {
+                this._animationCount = before + step * _scale();
+            }
+        };
+
+        // The openness setter clamps to 0..255, so an overshooting step cannot escape the
+        // range and isOpen()/isClosed() still land exactly.
+        global.Window_Base.prototype.updateOpen = function() {
+            if (this._opening) {
+                this.openness += 32 * _scale();
+                if (this.isOpen()) {
+                    this._opening = false;
+                }
+            }
+        };
+        global.Window_Base.prototype.updateClose = function() {
+            if (this._closing) {
+                this.openness -= 32 * _scale();
+                if (this.isClosed()) {
+                    this._closing = false;
+                }
+            }
+        };
+
+        if (typeof global.Window_Message === 'function') {
+            // Vanilla types one character per frame, so at 30 FPS text crawls. Run the
+            // original repeatedly rather than reimplementing its loop: that keeps
+            // YEP_MessageCore's word-wrap hooks inside processCharacter intact, and the
+            // original already breaks on pause/_waitCount and nulls _textState at the end,
+            // so the extra calls are self-limiting. The fractional remainder is carried on
+            // the window (never serialized -- only $game* objects go into saves) so a
+            // scale of 1.5 averages three characters every two frames instead of rounding
+            // up to two every frame.
+            var _origUpdateMessage = global.Window_Message.prototype.updateMessage;
+            global.Window_Message.prototype.updateMessage = function() {
+                var first = _origUpdateMessage.call(this);
+                if (!first) return first;
+                var credit = (this._fhCharCredit || 0) + _scale() - 1;
+                while (credit >= 1) {
+                    credit -= 1;
+                    // Same stop conditions the original uses for its own fast-forward loop.
+                    if (!this._textState || this.pause || this._waitCount > 0) {
+                        credit = 0;
+                        break;
+                    }
+                    if (!_origUpdateMessage.call(this)) break;
+                }
+                this._fhCharCredit = credit;
+                return first;
+            };
+
+            // '\.' and '\|' waits inside a message are part of how fast the message reads,
+            // so they scale with it. Window_BattleLog has its own updateWait and is left
+            // alone (battle is uncapped).
+            global.Window_Message.prototype.updateWait = function() {
+                if (this._waitCount > 0) {
+                    this._waitCount -= _scale();
+                    if (this._waitCount < 0) this._waitCount = 0;
+                    return true;
+                }
+                return false;
+            };
+        }
+
+        // Show Scrolling Text. Scaling scrollSpeed() rather than updateMessage() leaves
+        // the terminate-at-bottom check reading the real position.
+        if (typeof global.Window_ScrollText === 'function') {
+            var _origScrollSpeed = global.Window_ScrollText.prototype.scrollSpeed;
+            global.Window_ScrollText.prototype.scrollSpeed = function() {
+                return _origScrollSpeed.call(this) * _scale();
+            };
+        }
+
+        // Emotion balloons over map events. frameIndex() derives from _duration through
+        // Math.floor, and isPlaying() is '_duration > 0', so a fractional countdown is safe.
+        if (typeof global.Sprite_Balloon === 'function' && typeof global.Sprite_Base === 'function') {
+            global.Sprite_Balloon.prototype.update = function() {
+                global.Sprite_Base.prototype.update.call(this);
+                if (this._duration > 0) {
+                    this._duration -= _scale();
+                    if (this._duration < 0) this._duration = 0;
+                    if (this._duration > 0) {
+                        this.updateFrame();
+                    }
+                }
+            };
+        }
+
+        // Battle animations -- which also play on the map via requestAnimation, so these
+        // have been running at half speed under the Scene_Map cap all along.
+        //
+        // Scale the *rate* rather than the countdown: updateMain advances a cell on
+        // '_duration % _rate === 0' and currentFrameIndex divides by _rate, so a fractional
+        // _duration would simply stop hitting the modulo and the animation would freeze on
+        // one cell. _rate is the natural knob -- setupRate runs before setupDuration, which
+        // derives _duration from it, and processTimingData scales flash timings by it too,
+        // so everything stays coherent. Compensation is quantized to whole frames per cell
+        // (scale 2.0 gives rate 2, exactly half the frames for the same wall-clock time).
+        if (typeof global.Sprite_Animation === 'function') {
+            global.Sprite_Animation.prototype.setupRate = function() {
+                this._rate = Math.max(1, Math.round(4 / _scale()));
+            };
+        }
+
+        // Damage popups: _duration is read as a plain countdown by updateChild/updateFlash/
+        // updateOpacity, so scaling the step is safe.
+        if (typeof global.Sprite_Damage === 'function' && typeof global.Sprite === 'function') {
+            global.Sprite_Damage.prototype.update = function() {
+                global.Sprite.prototype.update.call(this);
+                if (this._duration > 0) {
+                    this._duration -= _scale();
+                    if (this._duration < 0) this._duration = 0;
+                    for (var i = 0; i < this.children.length; i++) {
+                        this.updateChild(this.children[i]);
+                    }
+                }
+                this.updateFlash();
+                this.updateOpacity();
+            };
+        }
+
+        // Counter thresholds: actor motion poses, state overlays and weapon swings all
+        // advance on '++_count >= wait()'. Scale the threshold, not the counter, so those
+        // comparisons stay integral.
+        function _scaleWait(proto, name) {
+            if (!proto || typeof proto[name] !== 'function') return;
+            var orig = proto[name];
+            proto[name] = function() {
+                return Math.max(1, Math.round(orig.call(this) / _scale()));
+            };
+        }
+        _scaleWait(global.Sprite_Actor && global.Sprite_Actor.prototype, 'motionSpeed');
+        _scaleWait(global.Sprite_StateIcon && global.Sprite_StateIcon.prototype, 'animationWait');
+        _scaleWait(global.Sprite_StateOverlay && global.Sprite_StateOverlay.prototype, 'animationWait');
+        _scaleWait(global.Sprite_Weapon && global.Sprite_Weapon.prototype, 'animationWait');
+
+        // Battler step forward/back and flinch. Scale the duration at setup rather than the
+        // countdown: updateMove interpolates by the exact remaining count and finishes on
+        // '_movementDuration === 0', which a fractional step would step straight over,
+        // leaving the battler stuck mid-move and the action sequence waiting on it forever.
+        // duration 0 means "snap there now", so it passes through untouched. Wrapped
+        // outermost, over YEP_BattleEngineCore's spriteCanMove() guard.
+        if (typeof global.Sprite_Battler === 'function') {
+            var _origStartMove = global.Sprite_Battler.prototype.startMove;
+            global.Sprite_Battler.prototype.startMove = function(x, y, duration) {
+                var d = duration;
+                if (d > 0) d = Math.max(1, Math.round(d / _scale()));
+                _origStartMove.call(this, x, y, d);
+            };
+        }
+
+        // Enemy whiten/blink/appear/disappear/collapse. The one case where neither trick
+        // works: the handlers bake the duration into their visual maths (updateBlink reads
+        // '_effectDuration % 10', startBossCollapse uses it directly as a frame height,
+        // updateWhiten reads '16 - _effectDuration'), and the effect clears on '=== 0'. So
+        // tick the whole effect extra times per frame instead, which leaves every handler's
+        // arithmetic exactly as written. Extra calls are no-ops once the duration runs out.
+        if (typeof global.Sprite_Enemy === 'function') {
+            var _origUpdateEffect = global.Sprite_Enemy.prototype.updateEffect;
+            global.Sprite_Enemy.prototype.updateEffect = function() {
+                _origUpdateEffect.call(this);
+                var credit = (this._fhEffectCredit || 0) + _scale() - 1;
+                while (credit >= 1) {
+                    credit -= 1;
+                    if (!(this._effectDuration > 0)) {
+                        credit = 0;
+                        break;
+                    }
+                    _origUpdateEffect.call(this);
+                }
+                this._fhEffectCredit = credit;
+            };
+        }
+
+        // Battle log pacing between action-sequence lines. Wrapped rather than replaced on
+        // purpose: YEP_BattleEngineCore installs its own updateWaitCount that drops
+        // vanilla's 'isFastForward() ? 3 : 1' and always steps by 1, handling fast-forward
+        // through isFastForward() elsewhere instead. Scaling whatever step the installed
+        // implementation actually took keeps either version (and any other plugin's) intact.
+        if (typeof global.Window_BattleLog === 'function') {
+            var _origUpdateWaitCount = global.Window_BattleLog.prototype.updateWaitCount;
+            global.Window_BattleLog.prototype.updateWaitCount = function() {
+                var before = this._waitCount;
+                var r = _origUpdateWaitCount.call(this);
+                var step = before - this._waitCount;
+                if (step > 0) {
+                    this._waitCount = before - step * _scale();
+                    if (this._waitCount < 0) this._waitCount = 0;
+                }
+                return r;
+            };
+        }
+    });
+
+    FH.patch({
         id: 'gameplay.interpreter-dispatch',
         phase: 'onload',
         flag: 'fastInterpreter',
@@ -285,45 +533,6 @@
                 this.terminate();
             }
             return true;
-        };
-    });
-
-    FH.patch({
-        id: 'gameplay.frame-cap',
-        phase: 'onload',
-        requires: ['SceneManager'],
-        kind: 'approximation',
-        patches: ['Scene_Base.prototype.start']
-    }, function () {
-        // The frame cap exists to even out pacing on dense maps, where a frame already costs
-        // 25-35 ms. Applying it to every scene was wrong: RPG Maker MV times battle
-        // animations, action sequences, window open/close and message speed in *frames*, and
-        // unlike map movement (gameplay.speed-scale) none of that is compensated for frame
-        // delta. A battle frame costs only 13-19 ms, so capping battle to 30 FPS made every
-        // animation there take twice as long in wall-clock terms.
-        //
-        // So the cap is applied only to the scenes listed in FH.flags.frameCapScenes;
-        // everything else runs uncapped and keeps MV's intended 60 FPS timing.
-        if (typeof global.Scene_Base !== 'function' || typeof __native.setFrameCap !== 'function') {
-            return;
-        }
-        var names = Object.create(null);
-        var list = FH.flags.frameCapScenes || [];
-        for (var i = 0; i < list.length; i++) names[list[i]] = true;
-
-        var applied = -1;
-        function _applyCap(scene) {
-            var ctor = scene && scene.constructor;
-            var fps = (ctor && names[ctor.name]) ? (+FH.flags.frameCap || 0) : 0;
-            if (fps === applied) return;
-            applied = fps;
-            __native.setFrameCap(fps);
-        }
-
-        var _origSceneStart = global.Scene_Base.prototype.start;
-        global.Scene_Base.prototype.start = function() {
-            _origSceneStart.call(this);
-            _applyCap(this);
         };
     });
 
@@ -667,6 +876,16 @@
                 return pct;
             };
 
+            // Same idea for the message cap below: reported as ceMsg=NN% so it is visible
+            // how much of a 60-frame window actually ran at the reduced budget.
+            var _msgOnFrames = 0, _msgTotalFrames = 0;
+            global.__fhCeMsgDuty = function() {
+                var pct = _msgTotalFrames > 0 ? (100 * _msgOnFrames / _msgTotalFrames) : 0;
+                _msgOnFrames = 0;
+                _msgTotalFrames = 0;
+                return pct;
+            };
+
             var _capCe = !!FH.flags.capCommonEvents;
             function _updateCommonEvents(ces) {
                 var nCe = ces.length;
@@ -692,6 +911,29 @@
                     _boostOnFrames++;
                     var boost = +FH.flags.commonEventBoostMs;
                     if (boost > ms) ms = boost;
+                }
+                // While a message, choice or number input is on screen the player cannot
+                // move, so the pollers have nothing to react to -- but Window_Message is
+                // rasterizing glyphs into its contents bitmap every frame, on a map where
+                // the frame is already sitting on the 33.3 ms deadline. So cap the budget
+                // while that is true and give the text the room instead.
+                //
+                // This mostly exists to suppress the *boost*, not the idle budget: dialogue
+                // writes switches and self switches constantly, so _bumpBoost keeps firing
+                // and ceBoost is routinely 70%+ in exactly these frames, which is where the
+                // 10 ms comes from.
+                //
+                // Safe to starve them: the uncapped list has already run above (DASH, so
+                // input stays at full rate), and a cut-off interpreter is suspended rather
+                // than reset -- it resumes at the same command once the message closes. A
+                // parallel common event that opened the message itself is sitting in
+                // updateWaitMode('message') and needs no CPU to keep waiting; the window
+                // advances the text, not the interpreter, so this cannot deadlock.
+                _msgTotalFrames++;
+                var msgCap = +FH.flags.commonEventMessageMs;
+                if (msgCap >= 0 && global.$gameMessage && global.$gameMessage.isBusy()) {
+                    _msgOnFrames++;
+                    if (ms > msgCap) ms = msgCap;
                 }
                 if (!(ms > 0)) return;
                 var deadline = __native.now() + ms;

@@ -135,8 +135,10 @@
                 var nEv = ($gameMap && $gameMap.events) ? $gameMap.events().length : 0;
                 var calls = (global.__fhEvProfTotalCalls ? global.__fhEvProfTotalCalls() : 0) / n;
                 var boost = global.__fhCeBoostDuty ? global.__fhCeBoostDuty() : -1;
+                var ceMsg = global.__fhCeMsgDuty ? global.__fhCeMsgDuty() : -1;
                 console.log('MapProf (inclusive ms/frame, ' + nEv + ' events, ' + calls.toFixed(0) +
-                    ' ev.update/f' + (boost >= 0 ? ', ceBoost=' + boost.toFixed(0) + '%' : '') + '): ' + parts.join(' '));
+                    ' ev.update/f' + (boost >= 0 ? ', ceBoost=' + boost.toFixed(0) + '%' : '') +
+                    (ceMsg > 0 ? ', ceMsg=' + ceMsg.toFixed(0) + '%' : '') + '): ' + parts.join(' '));
                 var ep = global.__fhEvProf, rows = [];
                 for (var id in ep.cost) rows.push([id, ep.cost[id], ep.calls[id], ep.trig[id]]);
                 rows.sort(function(a, b) { return b[1] - a[1]; });

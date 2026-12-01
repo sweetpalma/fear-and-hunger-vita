@@ -45,7 +45,6 @@
         throttleEvents: true,       // distance/stagger throttling of event updates
         cullSprites: true,          // viewport culling + stationary sprite throttle
         incrementalRefresh: true,   // refresh only switch/variable-dependent events
-        speedScale: true,           // scale movement by real frame delta
         gpuLighting: true,          // native lightmap instead of TerraxLighting
         pluginDisables: true,       // skip heavy PC-only plugin work
         lazyCharacterSprites: true, // no Sprite_Character for events without a graphic
@@ -55,11 +54,11 @@
         commonEventBudgetMs: 2,     // max time to spend on common events per frame (0 = no cap)
         commonEventBoostMs: 10,     // max time to spend on common events for a few frames after a real change
         commonEventBoostFrames: 45, // number of frames to keep the boost after a real change
+        commonEventMessageMs: 1,    // budget ceiling while a message window is busy (-1 = no cap)
         uncappedCommonEvents: [88], // common events that ignore the budget (e.g. for input)
 
         // frame capping
-        frameCap: 30,
-        frameCapScenes: ['Scene_Map'],
+        frameCap: 30,               // applied to every scene; 0 = runtime default (60)
 
         // diagnostics
         verifyOccupancy: false,     // cross-check the eventsXyNt hash against a full scan (slow)
