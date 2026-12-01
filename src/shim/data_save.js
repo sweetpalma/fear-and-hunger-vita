@@ -2,6 +2,58 @@
     // data_save.js - lazy database/map loading and save serialisation
     // ===================================================================
 
+    // Byte-budgeted LRU for the lazy script caches.
+    //
+    // The caches these replace were capped by entry count and only appended on a
+    // miss, never reordered on a hit -- so they were FIFO queues, and a hot entry
+    // was evicted as readily as a cold one. Both caps also sat below the working
+    // set: the map script cache held 96 entries against 125-185 split events per
+    // dense map (Map166 is 185), and the common event cache held 128 against 315.
+    // Game_Event.updateParallel and Game_CommonEvent.update both re-read .list
+    // every time their interpreter finishes its list, so an evicted entry is
+    // re-read from the PAK and re-parsed, over and over. With entries like
+    // Map183 event #9 (83 KB) and CE#41 (108 KB) that is a multi-frame stall.
+    //
+    // Counting bytes instead of entries bounds RAM honestly while letting a whole
+    // map's worth of small scripts stay resident. get() is O(1); the O(n) scan for
+    // the eviction victim only runs on a miss, which has already paid for a file
+    // read and a JSON.parse.
+    function _fhByteLru(budgetBytes) {
+        var map = Object.create(null);
+        var bytes = 0;
+        var tick = 0;
+        return {
+            get: function(key) {
+                var e = map[key];
+                if (e === undefined) return undefined;
+                e.t = ++tick;
+                return e.v;
+            },
+            put: function(key, value, b) {
+                var prev = map[key];
+                if (prev !== undefined) bytes -= prev.b;
+                map[key] = { v: value, b: b, t: ++tick };
+                bytes += b;
+                while (bytes > budgetBytes) {
+                    var oldKey = null;
+                    var oldTick = Infinity;
+                    for (var k in map) {
+                        if (map[k].t < oldTick) {
+                            oldTick = map[k].t;
+                            oldKey = k;
+                        }
+                    }
+                    // Never evict the entry just inserted: a single script larger
+                    // than the whole budget would otherwise be dropped immediately
+                    // and re-read on the very next access.
+                    if (oldKey === null || oldKey === String(key)) break;
+                    bytes -= map[oldKey].b;
+                    delete map[oldKey];
+                }
+            }
+        };
+    }
+
     FH.patch({
         id: 'data.lazy-db',
         phase: 'onload',
@@ -46,8 +98,8 @@
                 }
                 if (src === 'CommonEvents.json' && __native.fileExists('data/CommonEvents_meta.json')) {
                     var ceMeta = JSON.parse(__native.readText('data/CommonEvents_meta.json'));
-                    var ceCacheKeys = [];
-                    var ceCacheMap = {};
+                    var cePROF = !!FH.flags.profile;
+                    var ceCache = _fhByteLru((+FH.flags.commonEventCacheKB || 2048) * 1024);
                     var ceArr = new Array(ceMeta.length);
                     for (var i = 0; i < ceMeta.length; i++) {
                         if (!ceMeta[i]) {
@@ -58,14 +110,18 @@
                                     enumerable: true,
                                     configurable: true,
                                     get: function() {
-                                        if (Object.prototype.hasOwnProperty.call(ceCacheMap, idx)) return ceCacheMap[idx];
+                                        var lst = ceCache.get(idx);
+                                        if (lst !== undefined) return lst;
+                                        var t0 = cePROF ? __native.now() : 0;
                                         var raw = __native.readText('data/common_events/' + idx + '.json');
-                                        var lst = raw ? JSON.parse(raw) : [];
-                                        ceCacheMap[idx] = lst;
-                                        ceCacheKeys.push(idx);
-                                        if (ceCacheKeys.length > 128) {
-                                            var evict = ceCacheKeys.shift();
-                                            delete ceCacheMap[evict];
+                                        lst = raw ? JSON.parse(raw) : [];
+                                        ceCache.put(idx, lst, raw ? raw.length : 0);
+                                        if (cePROF) {
+                                            var dt = __native.now() - t0;
+                                            if (dt > 5) {
+                                                console.log('CEScriptLoad CE#' + idx + ': ' + dt.toFixed(0) +
+                                                    'ms (' + Math.round((raw ? raw.length : 0) / 1024) + 'KB)');
+                                            }
                                         }
                                         return lst;
                                     }
@@ -94,14 +150,17 @@
         if (typeof DataManager !== 'undefined' && DataManager.loadMapData) {
             var _vitaMapCache = {};
             var _vitaMapOrder = [];
-            var _mapScriptCache = {};
-            var _mapScriptKeys = [];
+            var _msPROF = !!FH.flags.profile;
+            var _mapScripts = _fhByteLru((+FH.flags.mapScriptCacheKB || 1536) * 1024);
             function _attachLazyMapScripts(mapTag, mapObj) {
                 if (!mapObj || !mapObj.events) return;
                 for (var i = 0; i < mapObj.events.length; i++) {
                     var ev = mapObj.events[i];
                     if (!ev || !ev._lazy || !ev.pages) continue;
                     (function(evId, pages) {
+                        // Constant per event: hoisted out of the getter, which runs every time
+                        // an interpreter re-reads page.list.
+                        var key = mapTag + '/' + evId;
                         for (var p = 0; p < pages.length; p++) {
                             (function(pageIdx, pageObj) {
                                 if (!pageObj || pageObj.list !== null) return;
@@ -109,16 +168,18 @@
                                     enumerable: true,
                                     configurable: true,
                                     get: function() {
-                                        var key = mapTag + '/' + evId;
-                                        var lists = _mapScriptCache[key];
-                                        if (!lists) {
+                                        var lists = _mapScripts.get(key);
+                                        if (lists === undefined) {
+                                            var t0 = _msPROF ? __native.now() : 0;
                                             var raw = __native.readText('data/map_scripts/' + key + '.json');
                                             lists = raw ? JSON.parse(raw) : [];
-                                            _mapScriptCache[key] = lists;
-                                            _mapScriptKeys.push(key);
-                                            if (_mapScriptKeys.length > 96) {
-                                                var oldKey = _mapScriptKeys.shift();
-                                                delete _mapScriptCache[oldKey];
+                                            _mapScripts.put(key, lists, raw ? raw.length : 0);
+                                            if (_msPROF) {
+                                                var dt = __native.now() - t0;
+                                                if (dt > 5) {
+                                                    console.log('MapScriptLoad ' + key + ': ' + dt.toFixed(0) +
+                                                        'ms (' + Math.round((raw ? raw.length : 0) / 1024) + 'KB)');
+                                                }
                                             }
                                         }
                                         return lists[pageIdx] || [{ code: 0, indent: 0, parameters: [] }];

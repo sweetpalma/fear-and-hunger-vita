@@ -30,12 +30,16 @@
     FH.flags = {
         // transparent
         lazyData: true,             // split Troops/CommonEvents loading
-        mapCache: true,             // $dataMap LRU + lazy event command lists
         fastJsonEx: true,           // allocation-light JsonEx encode/decode
         fastInterpreter: true,      // cached command-code -> method name dispatch
         gpuTilemap: true,           // hand tile data straight to the GPU renderer
         fastPathfinding: true,      // O(1) spatial hash for A* occupancy
         bitmapDedup: true,          // avoid _image -> __canvas duplication
+
+        // transparent (memory budget)
+        mapCache: true,             // $dataMap LRU + lazy event command lists
+        mapScriptCacheKB: 1536,     // byte budget for parsed map event scripts (largest map is ~1.3 MB)
+        commonEventCacheKB: 2048,   // byte budget for parsed common event scripts (5.7 MB on disk)
 
         // approximations (behaviour-altering)
         throttleEvents: true,       // distance/stagger throttling of event updates
@@ -46,7 +50,7 @@
         pluginDisables: true,       // skip heavy PC-only plugin work
         lazyCharacterSprites: true, // no Sprite_Character for events without a graphic
 
-        // common event capping
+        // approximations (common event capping)
         capCommonEvents: true,      // shared per-frame time budget instead of 1/16 rate
         commonEventBudgetMs: 2,     // max time to spend on common events per frame (0 = no cap)
         commonEventBoostMs: 10,     // max time to spend on common events for a few frames after a real change
