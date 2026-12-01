@@ -44,13 +44,9 @@
         gpuLighting: true,          // native lightmap instead of TerraxLighting
         pluginDisables: true,       // skip heavy PC-only plugin work
         lazyCharacterSprites: true, // no Sprite_Character for events without a graphic
-        // Detach culled character sprites from the tilemap so neither updateTransform nor the
-        // renderer's scene walk visits them. visible=false already stops them drawing; this
-        // removes the traversal cost too (~110 of 155 sprites off screen on a 280-event map).
-        pruneSceneGraph: true,
-        capCommonEvents: true,      // shared per-frame time budget instead of 1/16 rate
 
         // common event capping
+        capCommonEvents: true,      // shared per-frame time budget instead of 1/16 rate
         commonEventBudgetMs: 2,     // max time to spend on common events per frame (0 = no cap)
         commonEventBoostMs: 10,     // max time to spend on common events for a few frames after a real change
         commonEventBoostFrames: 45, // number of frames to keep the boost after a real change

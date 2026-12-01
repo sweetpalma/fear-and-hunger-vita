@@ -149,6 +149,12 @@
             if (!ss || !ss._fhLazyChars || !ss._characterSprites || !ss._tilemap) return;
             delete _missing[id];
             var sp = new global.Sprite_Character(ch);
+            // Sprite_Character sets z only in updatePosition, and initMembers leaves it
+            // undefined. Tilemap._compareChildOrder does `a.z - b.z`, so an unset z yields NaN
+            // and an inconsistent comparator, which lets Array.prototype.sort return an
+            // arbitrary order -- misplacing the z=0/z=4 tile layers against the sprites. Seed
+            // it now, before this sprite can be part of a sort.
+            sp.z = (typeof ch.screenZ === 'function') ? ch.screenZ() : 3;
             ss._characterSprites.push(sp);
             ss._tilemap.addChild(sp);
         }
@@ -188,7 +194,7 @@
         phase: 'onload',
         flag: 'cullSprites',
         kind: 'approximation',
-        patches: ['Sprite_Character.prototype.update']   // detach/attach uses Container.add/removeChild
+        patches: ['Sprite_Character.prototype.update']
     }, function () {
         // Unified viewport culling + 30Hz stationary throttle for Sprite_Character events
         if (typeof global.Sprite_Character === 'function') {
@@ -200,37 +206,6 @@
             var MVGraphics = global.Graphics;
             var _offThrottle = !!(MVGraphics && typeof MVGraphics.frameCount === 'number');
 
-            // --- Scene-graph pruning ---
-            // visible = false already stops a sprite being drawn, but both
-            // PIXI.Container.updateTransform and the renderer's _renderNode still walk it every
-            // frame. On a 280-event map ~110 of the 155 character sprites are off screen, and
-            // that traversal is most of the measured 1.7ms xform + 4.6ms walk+draw for only
-            // ~16 actual draws. Detaching a culled sprite from the tilemap removes it from both
-            // walks; Spriteset_Map.update iterates _characterSprites rather than the scene
-            // graph, so a detached sprite still updates and can re-attach itself.
-            var _prune = !!FH.flags.pruneSceneGraph;
-
-            function _detach(sprite) {
-                if (!_prune) return;
-                var parent = sprite.parent;
-                if (!parent) return;
-                sprite._fhParent = parent;
-                parent.removeChild(sprite);
-            }
-
-            function _attach(sprite) {
-                if (!_prune) return;
-                var parent = sprite._fhParent;
-                if (!parent || sprite.parent === parent) return;
-                parent.addChild(sprite);
-                // Draw order comes from Tilemap._sortChildren, which the shim throttles to
-                // every 8th frame; reset the counter so the newly visible sprite is sorted into
-                // place on the next call rather than up to 8 frames later.
-                if (parent._vitaSortTick !== undefined) parent._vitaSortTick = 0;
-                if (parent._tilemap && parent._tilemap._vitaSortTick !== undefined) {
-                    parent._tilemap._vitaSortTick = 0;
-                }
-            }
             global.Sprite_Character.prototype.update = function() {
                 var ch = this._character;
                 if (ch && ch._eventId !== undefined && this._vitaInited && global.$gameMap) {
@@ -248,20 +223,16 @@
                     var noAnim = (!this._animationSprites || this._animationSprites.length === 0) && !this._balloonSprite;
                     if ((dx < -2 || dx > 19 || dy < -2 || dy > 15) && noAnim) {
                         this.visible = false;
-                        if (!this._fhOffScreen) {
-                            this._fhOffScreen = true;
-                            _detach(this);
-                        }
+                        this._fhOffScreen = true;
                         return;
                     }
                     var justAppeared = false;
                     if (this._fhOffScreen) {
                         this._fhOffScreen = false;
-                        _attach(this);
                         // Take the full path this frame: visible is only restored by
                         // Sprite_Base.updateVisibility, so returning early via the stationary
-                        // throttle below would leave the sprite attached but invisible for up
-                        // to four frames.
+                        // throttle below would leave a sprite that has just come back into view
+                        // invisible for up to three frames.
                         justAppeared = true;
                     }
                     // Invisible trigger/light events with no graphic and no balloon/animation.
@@ -305,7 +276,7 @@
         phase: 'onload',
         flag: 'cullSprites',
         kind: 'approximation',
-        patches: ['Tilemap.prototype._sortChildren']
+        patches: ['Tilemap.prototype._sortChildren', 'Tilemap.prototype._compareChildOrder']
     }, function () {
         // Throttle Tilemap._sortChildren to every 8th frame (sorting 150-328 sprites in JS is expensive)
         if (typeof global.Tilemap === 'function' && global.Tilemap.prototype._sortChildren) {
@@ -315,6 +286,22 @@
                 if ((this._vitaSortTick & 7) === 1) {
                     _origSortChildren.call(this);
                 }
+            };
+        }
+        // A comparator that cannot be inconsistent. Vanilla compares `a.z - b.z`, and
+        // Sprite_Character only assigns z in updatePosition (initMembers leaves it undefined),
+        // so any sprite that reaches a sort before its first full update yields NaN. Array
+        // sort with an inconsistent comparator may return an arbitrary order, which moves the
+        // z=0/z=4 tile layers relative to the character sprites and reads on screen as missing
+        // tiles and missing enemies. Coercing the three keys to finite numbers keeps the
+        // ordering a total order no matter what state a child is in.
+        if (typeof global.Tilemap === 'function' && global.Tilemap.prototype._compareChildOrder) {
+            global.Tilemap.prototype._compareChildOrder = function(a, b) {
+                var az = +a.z || 0, bz = +b.z || 0;
+                if (az !== bz) return az - bz;
+                var ay = +a.y || 0, by = +b.y || 0;
+                if (ay !== by) return ay - by;
+                return (+a.spriteId || 0) - (+b.spriteId || 0);
             };
         }
     });
