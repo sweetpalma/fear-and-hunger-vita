@@ -70,7 +70,7 @@ flowchart TD
 ## 3. Component Breakdown
 
 - **[src/main.cpp](../src/main.cpp):**
-  - **Responsibility:** Entry point, Vita stack and heap declarations (`4 MB` stack, `120 MB` newlib heap), isolated Hermes pool (`48Mb`), SDL2 window & input loop, deadline-based frame pacing (`FH.flags.frameCap` via `__native.setFrameCap`), and headless verification mode.
+  - **Responsibility:** Entry point, Vita stack and heap declarations (`4 MB` stack, `120 MB` newlib heap), isolated Hermes pool (`48Mb`), SDL2 window & input loop, deadline-based frame pacing (`FH.flags.frameCap` via `__native.setFrameCap`).
 - **[src/platform.cpp](../src/platform.cpp):**
   - **Responsibility:** Cross-platform paths, Vita clock boost (`444 MHz`), debug logger, and PAK single-file virtual archive loader (single-read TOC and zero-copy `read_file_text()` on Vita).
 - **[src/hermes/runtime.cpp](../src/hermes/runtime.cpp):**

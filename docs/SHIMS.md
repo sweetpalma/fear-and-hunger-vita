@@ -2,11 +2,11 @@
 
 **Fear & Hunger** expects a Chromium browser environment with Canvas2D, PixiJS v4, WebAudio, and NW.JS library. A lot of things were patched in order to make it able to run on Hermes VM.
 
-## Load Order
+## 1. Load Order
 
 [Compile tool](../tools/js_compile.py) concatenates the modules listed in [the manifest](../src/shim/manifest.json) into a single `bootstrap.js` file compiled as **AOT unit #0**. There are no numeric filename prefixes - the manifest is the single source of truth for load order.
 
-## Patch Registry
+## 2. Patch Registry
 
 Modules do not mutate RPG Maker MV at load time. They register patches, and the registry applies them at the right phase.
 
@@ -58,7 +58,7 @@ Within a phase, patches run in registration order, which is manifest order. Each
 | `profile` | `true` | Run the profilers in `debug.js` |
 | `saveHotkey` | `true` | Vita `Select` / desktop `F5` opens `Scene_Save` |
 
-## Module Overview
+## 3. Module Overview
 
  - **[registry.js](../src/shim/registry.js):**
    - **Role:** `FH.patch` / `FH.run` / `FH.wrap`, phase execution, feature flags, duplicate-ownership detection.
@@ -90,7 +90,7 @@ Within a phase, patches run in registration order, which is manifest order. Each
    - **Role:** Boot/scene/map profilers and the save-screen shortcut. Loads last so its wrappers sit on top of the patches above.
    - **Key Native Bridges (`__native.*`):** `now`, `memUsageMB`, `canvasStats`
 
-## Detailed Module Breakdown
+## 4. Detailed Module Breakdown
 
 ### [env.js](../src/shim/env.js)
 
@@ -166,12 +166,6 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
  - **Event Update Pipeline:** Caches the filtered `Game_Map.events()` list by array identity, keeps an O(1) "any event starting" counter in sync via `Game_Event.start` / `clearStartingFlag`, and applies distance-based and staggered throttling in `Game_Map.updateEvents` (full rate for moving/chasing/autorun events and parallel `DASH` common event #88).
  - **Event Classification:** `updateEvents` used to re-derive each event's category from ~12 properties every frame, so frame time scaled with map size rather than with work done (24 of Map001's 328 events update per frame, but all 328 were inspected). The static half of that decision is cached per event id in closure-side arrays — never on the `Game_Event` objects, which are serialized into saves — and re-derived on `Game_Event.refresh` / `setStepAnime`. Events that become busy at runtime (forced move route, jump, step, balloon, animation) are promoted to full rate by hooks on those methods and demoted once settled, and every 64th frame re-derives everything as a safety net. Update rates are unchanged: an event updates on exactly the same frames as before.
  - **Common Event Work Capping** (`capCommonEvents`)**:** `Game_Interpreter.update()` runs `while (isRunning())` and only stops at a wait, a scene change, or `checkFreeze()`'s 100,000-command ceiling. Fear & Hunger's parallel common events contain no waits, so a single update executes the whole list and then restarts it: `CE#41` is 2,130 commands (~28 ms) and the outfit-change family (`CE#39/41/42/43/44/50/65`, all gated on switch 79) is ~12,000 commands that are live simultaneously. Rate-throttling them to 1/16 kept the average tolerable but turned the cost into a ~28 ms hitch every 16 frames. Instead every common event is visited every frame and stops once a shared budget of `commonEventBudgetMs` milliseconds is spent; a cut-off interpreter stays running and resumes exactly where it left off next frame, giving a flat frame cost.
-
-   The budget is deliberately measured in **time, not commands**. `command111` skips untaken branches by advancing `_index` without going through `executeCommand()`, so these 1,100-2,300 command lists only *execute* about 200 commands per pass, and per-command cost ranges from ~13 us (`CE#41`) to ~180 us (`CE#73`) depending on the mix of scripts and image changes. A first attempt used a 192-command budget, which turned out to be roughly one full pass of a big common event per frame -- about 16x the throughput of the 1/16 rate it replaced -- and tripled `events+ce` while also making `refreshIfNeeded` fire every frame. `__native.now()` is a JSI host call, so it is checked once every 4 commands; overshoot is bounded by 4 commands. Only one interpreter is ever left suspended: a cut-off `Game_Interpreter` keeps its command list reachable, and the lazy loader can only free a list nothing references, so round-robin across partial passes pinned up to 69 of these arrays at once and ended in a native `std::bad_alloc`. One pass is finished before the next starts.
-
-The outfit-change common events are **pollers** -- `CE#41` alone tests 63 switches and 30 actor states before calling `setCharacterImage`/`setFaceImage`/`setBattlerImage`, and the limb-loss flags are switches (`mercenary_leg1`, `guard1_R_leg`). At the idle budget their poll cycle takes ~2.3 s, so a scripted sprite change visibly lagged. A real change to a switch, variable, self switch or actor state therefore raises the budget to `commonEventBoostMs` for `commonEventBoostFrames`, cutting the cycle to ~0.47 s (the 1/16 rate this replaced was ~0.53 s). Steady-state polling cannot hold the boost on, because a poller's own writes are no-ops and the hook compares the value before and after.
-
-Common events listed in `uncappedCommonEvents` (ids or names) bypass the budget and run to completion every frame; `DASH` (`CE#88`) is there by default because it is short and drives movement speed. The round-robin cursor hands the first turn to the next *eligible* event each frame: advancing by one raw slot would give the neighbour of every skipped slot two turns per cycle, while advancing to whichever event last used budget would starve one that only ever received another's leftovers.
  - **Chase Short-Circuit:** Short-circuited `YEP_EventChasePlayer` (`updateSelfMovement`/`updateAlert`) on inert fixed events.
  - **O(1) Event Occupancy:** Vanilla `eventsXyNt()` filters every map event per call, and `canPass()` calls it for each move attempt — the player's own movement, every self-moving event, and ~2,000 times per A* search. A persistent tile -> events hash replaces the scan, kept exact by updating the two affected buckets whenever an event changes tile or through-ness (`setPosition`, `copyPosition`, `locate`, `moveStraight`, `moveDiagonally`, `jump`, `setThrough`) and dropped on `setupEvents`. Previously the hash was a snapshot rebuilt inside `findDirectionTo`, which left every other caller on the O(N) path.
  - **Guard Pathfinding Fix:** Caps `Game_Event.prototype.searchLimit` to `8` and adds a short `_stopCount` cooldown when a chasing guard is blocked.
@@ -184,3 +178,27 @@ Common events listed in `uncappedCommonEvents` (ids or names) bypass the budget 
  - **Diagnostics:** Logs 60-frame `Perf` (with `[WAITING: ...]` image load diagnostics), `[BootProf]`, `[SceneProf]`, `SMProf`, `MapProf`/`EvProf`, and `SceneManager.goto` heap/canvas stats.
  - **Shortcut:** Binds Vita `Select` / desktop `F5` (`keyCode 116`) to open `Scene_Save`.
  - **Note:** The per-phase timers inside `SceneManager.changeScene` (`memory.js`) and `SceneManager.updateMain` (`gameplay.js`) stay inline in those functions, because a wrapper cannot measure phases inside a replaced function. Both read `FH.flags.profile` once at patch time, so `profile: false` skips their `__native.now()` calls and logging entirely.
+
+## 5. Tried and Failed
+
+Approaches that were implemented, measured on device, and reverted. Recorded so they are not retried blind.
+
+### V-Blank Frame Pacing
+
+#### Idea
+
+`SDL_RENDERER_PRESENTVSYNC` is requested but is not effective on the Vita path, so nothing quantises the frame period and the software deadline in [src/main.cpp](../src/main.cpp) free-runs against a `steady_clock`. 
+
+The thought was that pacing on the display's vblank counter (`sceDisplayGetVcount` / `sceDisplayWaitVblankStart`) would force the period onto whole 16.67 ms steps regardless, so an overrunning frame would cost exactly one extra vblank and the next frame would re-lock instead of the period smearing to an arbitrary value for the speed scaler to chase.
+
+#### Result
+
+Measurably worse. 
+
+The deadline can never release a frame early, so all of its error is overrun. The vblank pacer produced 25 early frames against 24 late ones — a near-symmetric ±1 vblank spread, the signature of a race between `sceDisplayWaitVblankStart()` returning and `sceDisplayGetVcount()` incrementing. 
+
+That added jitter rather than removing it. Retrying this would need a vblank primitive whose phase relationship to the counter is known, not a tweak to the wait loop.
+
+#### Changes Made
+
+The frame-period histogram the experiment was built to evaluate, which is now permanent on the heartbeat line.

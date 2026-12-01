@@ -5,6 +5,8 @@
 #include "renderer.h"
 
 #include <SDL.h>
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -137,6 +139,77 @@ int controller_btn_to_dom_keycode(uint8_t btn) {
         default: return 0;
     }
 }
+
+// --- Frame-period histogram -------------------------------------------------
+//
+// Judder is made of variance, not of average throughput, and an average cannot
+// see variance: a 60-frame window reported as "28 FPS" is either 60 uniform
+// 35.7 ms frames (which looks fine) or 48 frames at 33 ms mixed with 12 at
+// 50 ms (which looks terrible). Those need opposite fixes.
+//
+// Periods are bucketed by how many 16.67 ms display vblanks they span. PRESENTVSYNC
+// is not effective on the Vita path, so nothing forces a period onto that grid --
+// which is exactly why the grid is worth measuring against. A healthy capped scene
+// puts nearly every sample in one bucket; spread into the neighbouring buckets is
+// the overrun, and a count in a bucket *below* the target means frames are being
+// released early.
+class FrameStats {
+public:
+    static constexpr int kWindow = 60;
+
+    void add(double period_ms) {
+        if (count_ < kWindow) samples_[count_] = period_ms;
+        ++count_;
+        int vbl = static_cast<int>(period_ms / kVblankMs + 0.5);
+        if (vbl < 1) vbl = 1;
+        if (vbl > kBuckets) vbl = kBuckets;
+        ++buckets_[vbl - 1];
+    }
+
+    bool window_full() const { return count_ >= kWindow; }
+
+    // "vbl 1:0 2:48 3:12 4:0 5+:0 ms p50=33.4 p95=50.1 max=51.2"
+    std::string summary() const {
+        int n = count_ < kWindow ? count_ : kWindow;
+        if (n <= 0) return "no frames";
+
+        double sorted[kWindow];
+        std::copy(samples_, samples_ + n, sorted);
+        std::sort(sorted, sorted + n);
+
+        std::string out = "vbl";
+        char buf[64];
+        for (int i = 0; i < kBuckets; ++i) {
+            std::snprintf(buf, sizeof(buf), " %d%s:%d", i + 1,
+                          (i == kBuckets - 1) ? "+" : "", buckets_[i]);
+            out += buf;
+        }
+        std::snprintf(buf, sizeof(buf), " ms p50=%.1f p95=%.1f max=%.1f",
+                      sorted[pct_index(n, 0.50)], sorted[pct_index(n, 0.95)], sorted[n - 1]);
+        out += buf;
+        return out;
+    }
+
+    void reset() {
+        count_ = 0;
+        for (int i = 0; i < kBuckets; ++i) buckets_[i] = 0;
+    }
+
+private:
+    static constexpr double kVblankMs = 1000.0 / 60.0;
+    static constexpr int kBuckets = 5; // 1, 2, 3, 4, 5-or-more vblanks
+
+    static int pct_index(int n, double p) {
+        int idx = static_cast<int>(p * static_cast<double>(n - 1) + 0.5);
+        if (idx < 0) idx = 0;
+        if (idx >= n) idx = n - 1;
+        return idx;
+    }
+
+    double samples_[kWindow] = {};
+    int buckets_[kBuckets] = {};
+    int count_ = 0;
+};
 
 } // namespace
 
@@ -275,7 +348,9 @@ int main(int argc, char** argv) {
     double virtual_ms = platform::now_ms();
     double last_fps_ms = platform::now_ms();
     double next_frame_ms = platform::now_ms();
+    double prev_tick_ms = 0.0;
     int late_frames = 0;
+    FrameStats frame_stats;
     bool stick_left = false, stick_right = false, stick_up = false, stick_down = false;
 
 #ifdef PLATFORM_VITA
@@ -359,6 +434,12 @@ int main(int argc, char** argv) {
             }
 #endif
             double tnow = platform::now_ms();
+            // Period between consecutive frame starts: what the player actually sees,
+            // including both the work and whatever the pacer waited for.
+            if (prev_tick_ms > 0.0) {
+                frame_stats.add(tnow - prev_tick_ms);
+            }
+            prev_tick_ms = tnow;
             if (frame < 5) {
                 platform::log_info("MainLoop tick #%d start (t=%.1f ms)", frame, tnow);
             }
@@ -370,14 +451,15 @@ int main(int argc, char** argv) {
             if (frame > 0 && (frame % 60) == 0) {
                 double dt = (tnow - last_fps_ms) / 1000.0;
                 double fps = dt > 0.0 ? (60.0 / dt) : 0.0;
-                platform::log_info("Heartbeat: frame=%d fps=%.1f", frame, fps);
+                platform::log_info("Heartbeat: frame=%d fps=%.1f | %s",
+                                   frame, fps, frame_stats.summary().c_str());
+                frame_stats.reset();
                 last_fps_ms = tnow;
             }
             // Deadline-based pacing. Sleeping for (target - work) adds the sleep on top of
             // however long the frame took, so the period drifts with the workload; pacing to a
-            // moving deadline instead keeps a steady cadence. At 60 Hz this matters: without a
-            // cap, 31-37 FPS lands on two or three vblanks inconsistently, which reads as
-            // judder. A cap of 30 holds a constant two-vblank cadence.
+            // moving deadline instead keeps a steady cadence. Pacing on the display's vblank
+            // counter instead was tried and measured worse; see docs/SHIMS.md.
             double cap = platform::frame_cap();
             double target_ms = (cap > 0.0) ? (1000.0 / cap) : 16.6667;
             next_frame_ms += target_ms;
