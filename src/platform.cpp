@@ -1,5 +1,6 @@
 #include "platform.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -30,10 +31,13 @@ struct PakEntry {
 
 static FILE* g_pak_file = nullptr;
 #ifdef PLATFORM_VITA
-static SceUID g_pak_fd = -1;
+// Atomic because readers load it without holding g_pak_mu (see read_file_bytes).
+static std::atomic<SceUID> g_pak_fd{-1};
 #endif
 static bool g_pak_mounted = false;
 static FILE* g_log_file = nullptr;
+// Guards only the stdio read path (g_pak_file), which mutates a shared file
+// position. The Vita sceIoPread path is positional and needs no serialization.
 static std::mutex g_pak_mu;
 static std::unordered_map<std::string, PakEntry> g_pak_index;
 
@@ -154,7 +158,7 @@ static bool mount_pak(const std::string& pak_path) {
     double t_idx1 = now_ms();
 
 #ifdef PLATFORM_VITA
-    g_pak_fd = fd;
+    g_pak_fd.store(fd, std::memory_order_release);
 #else
     g_pak_file = f;
 #endif
@@ -178,9 +182,13 @@ static std::string to_pak_key(const std::string& full_path) {
 void shutdown() {
     std::lock_guard<std::mutex> lock(g_pak_mu);
 #ifdef PLATFORM_VITA
-    if (g_pak_fd >= 0) {
-        sceIoClose(g_pak_fd);
-        g_pak_fd = -1;
+    // Callers are expected to have stopped every reader first (main.cpp shuts down
+    // the JsRuntime, which joins the ImageLoader workers, before platform::shutdown).
+    // Clearing the fd before closing it means a straggling lock-free reader sees -1
+    // and fails gracefully instead of preading a closed descriptor.
+    SceUID fd = g_pak_fd.exchange(-1, std::memory_order_acq_rel);
+    if (fd >= 0) {
+        sceIoClose(fd);
     }
 #endif
     if (g_pak_file) {
@@ -315,13 +323,19 @@ bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
         if (!key.empty()) {
             auto it = g_pak_index.find(key);
             if (it != g_pak_index.end()) {
-                std::lock_guard<std::mutex> lock(g_pak_mu);
                 const auto& e = it->second;
                 out.resize(static_cast<size_t>(e.size));
                 if (e.size > 0) {
 #ifdef PLATFORM_VITA
-                    if (g_pak_fd >= 0) {
-                        int got = sceIoPread(g_pak_fd, out.data(), static_cast<SceSize>(e.size), static_cast<SceOff>(e.offset));
+                    // sceIoPread takes an explicit offset and never touches a shared
+                    // file position, so concurrent reads on one fd are safe unlocked.
+                    // Holding g_pak_mu across the read made every reader queue behind
+                    // the largest one in flight: a multi-megabyte audio read stalled
+                    // 1 KB script loads for seconds, and the ImageLoader workers and
+                    // the main thread serialized against each other on every asset.
+                    SceUID fd = g_pak_fd.load(std::memory_order_acquire);
+                    if (fd >= 0) {
+                        int got = sceIoPread(fd, out.data(), static_cast<SceSize>(e.size), static_cast<SceOff>(e.offset));
                         if (got != static_cast<int>(e.size)) {
                             out.clear();
                             return false;
@@ -329,7 +343,10 @@ bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
                         return true;
                     }
 #endif
-                    if (fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
+                    // stdio fallback: fseeko/fread share one file position, so it stays serialized.
+                    std::lock_guard<std::mutex> lock(g_pak_mu);
+                    if (!g_pak_file ||
+                        fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
                         std::fread(out.data(), 1, static_cast<size_t>(e.size), g_pak_file) != static_cast<size_t>(e.size)) {
                         out.clear();
                         return false;
@@ -358,13 +375,14 @@ bool read_file_text(const std::string& full_path, std::string& out) {
         if (!key.empty()) {
             auto it = g_pak_index.find(key);
             if (it != g_pak_index.end()) {
-                std::lock_guard<std::mutex> lock(g_pak_mu);
                 const auto& e = it->second;
                 out.resize(static_cast<size_t>(e.size));
                 if (e.size > 0) {
 #ifdef PLATFORM_VITA
-                    if (g_pak_fd >= 0) {
-                        int got = sceIoPread(g_pak_fd, &out[0], static_cast<SceSize>(e.size), static_cast<SceOff>(e.offset));
+                    // Positional read, no shared state: safe without g_pak_mu. See read_file_bytes.
+                    SceUID fd = g_pak_fd.load(std::memory_order_acquire);
+                    if (fd >= 0) {
+                        int got = sceIoPread(fd, &out[0], static_cast<SceSize>(e.size), static_cast<SceOff>(e.offset));
                         if (got != static_cast<int>(e.size)) {
                             out.clear();
                             return false;
@@ -372,6 +390,8 @@ bool read_file_text(const std::string& full_path, std::string& out) {
                         return true;
                     }
 #endif
+                    // stdio fallback: fseeko/fread share one file position, so it stays serialized.
+                    std::lock_guard<std::mutex> lock(g_pak_mu);
                     if (!g_pak_file || fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
                         std::fread(&out[0], 1, static_cast<size_t>(e.size), g_pak_file) != static_cast<size_t>(e.size)) {
                         out.clear();
