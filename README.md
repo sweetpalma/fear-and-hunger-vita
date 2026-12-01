@@ -22,6 +22,12 @@ docker compose run --rm bundle # game resources
 docker compose run --rm vita   # game interpreter
 ```
 
+You could also make a build with a built-in profiler:
+
+```bash
+docker compose run --rm vita --debug
+```
+
 ## License
 
 This project is distributed under the GNU General Public License v3.0. Original game assets are the property of Miro Haverinen and Happy Paintings.

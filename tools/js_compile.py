@@ -47,7 +47,51 @@ def default_shermes() -> str:
     return "build/hermes_macos/bin/shermes"
 
 
-def bundle_shim(shim_dir: Path, out_file: Path, exclude_tags=()) -> None:
+def read_flag_names(shim_dir: Path) -> set:
+    """Collect the FH.flags keys declared in registry.js.
+
+    Used to reject a misspelled --flag at build time instead of silently
+    setting a property no patch ever reads.
+    """
+    text = (shim_dir / "registry.js").read_text(encoding="utf-8")
+    match = re.search(r"FH\.flags\s*=\s*\{(.*?)\n    \};", text, re.S)
+    if not match:
+        raise ValueError("Could not find the FH.flags block in registry.js")
+    return set(re.findall(r"^\s{8}([A-Za-z_]\w*)\s*:", match.group(1), re.M))
+
+
+def parse_flag_overrides(shim_dir: Path, debug: bool, flag_args) -> dict:
+    """Build the {flag: value} map to inject, validated against registry.js."""
+    known = read_flag_names(shim_dir)
+    overrides = {}
+
+    if debug:
+        # --debug is just a preset over the two diagnostics flags; debug.js reads
+        # 'profile' to decide whether to install its profilers at all, and
+        # 'deepEventProfile' to add per-event timing inside MapProf/EvProf.
+        overrides["profile"] = True
+        overrides["deepEventProfile"] = True
+
+    for item in flag_args:
+        if "=" not in item:
+            raise ValueError(f"--flag expects KEY=VALUE, got {item!r}")
+        key, _, raw = item.partition("=")
+        key = key.strip()
+        if key not in known:
+            raise ValueError(
+                f"unknown flag {key!r}; registry.js declares: {', '.join(sorted(known))}"
+            )
+        try:
+            overrides[key] = json.loads(raw)
+        except json.JSONDecodeError:
+            raise ValueError(
+                f"value for {key} must be JSON (true, 30, [88], \"Scene_Map\"), got {raw!r}"
+            ) from None
+
+    return overrides
+
+
+def bundle_shim(shim_dir: Path, out_file: Path, exclude_tags=(), flag_overrides=None) -> None:
     """Concatenate the shim modules listed in manifest.json into one IIFE.
 
     Load order is the manifest order (registry.js first, debug.js last).
@@ -86,11 +130,30 @@ def bundle_shim(shim_dir: Path, out_file: Path, exclude_tags=()) -> None:
     for rel, path in selected:
         chunks.append(f"\n// === {rel} ===\n")
         chunks.append(path.read_text(encoding="utf-8"))
+
+    # Flag overrides go last, after every module has been concatenated. FH is a
+    # plain var in registry.js, so it is in scope here, and nothing has called
+    # FH.run() yet -- the phases are driven later from C++ via __patchRpgCore
+    # and __triggerOnload, so the patches still see the overridden values.
+    if flag_overrides:
+        chunks.append("\n// === build-time flag overrides (tools/js_compile.py) ===\n")
+        summary = []
+        for key in sorted(flag_overrides):
+            literal = json.dumps(flag_overrides[key])
+            chunks.append(f"    FH.flags.{key} = {literal};\n")
+            summary.append(f"{key}={literal}")
+        # Surfaced in debug.log so a profiling build is never mistaken for a
+        # release one when reading a log after the fact.
+        banner = json.dumps("[Build] FH.flags overridden: " + " ".join(summary))
+        chunks.append(f"    console.log({banner});\n")
+
     chunks.append("\n})(globalThis);\n")
     out_file.write_text("".join(chunks), encoding="utf-8")
 
     note = f" (excluded: {', '.join(dropped)})" if dropped else ""
     print(f"Bundled {len(selected)} shim modules: {', '.join(r for r, _ in selected)}{note}")
+    if flag_overrides:
+        print("Flag overrides: " + " ".join(f"{k}={json.dumps(v)}" for k, v in sorted(flag_overrides.items())))
 
 
 def main() -> int:
@@ -106,6 +169,18 @@ def main() -> int:
         metavar="TAG",
         help="skip shim modules carrying this manifest tag (e.g. --exclude-tag debug)",
     )
+    ap.add_argument(
+        "--debug",
+        action="store_true",
+        help="profiling build: sets FH.flags.profile and FH.flags.deepEventProfile",
+    )
+    ap.add_argument(
+        "--flag",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="override one FH.flag from registry.js, value as JSON (repeatable)",
+    )
     args = ap.parse_args()
 
     game_dir = Path(args.game_dir)
@@ -116,13 +191,30 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
+    # Validated before the toolchain lookup so a mistyped --flag reports straight
+    # away instead of after a missing-shermes error.
+    try:
+        overrides = parse_flag_overrides(shim_dir, args.debug, args.flag)
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+    # debug.js is where the profilers live, so asking for them while excluding
+    # the module that provides them cannot do anything useful.
+    if overrides.get("profile") and "debug" in set(args.exclude_tag):
+        print(
+            "ERROR: --debug needs the debug shim module, but --exclude-tag debug drops it",
+            file=sys.stderr,
+        )
+        return 1
+
     if not shermes.is_file():
         print(f"ERROR: shermes not found at {shermes}", file=sys.stderr)
         return 1
 
     # 1. Bundle the shim modules from manifest.json -> bootstrap.js (AOT unit #0!)
     bootstrap_js = tmp_dir / "bootstrap.js"
-    bundle_shim(shim_dir, bootstrap_js, exclude_tags=args.exclude_tag)
+    bundle_shim(shim_dir, bootstrap_js, exclude_tags=args.exclude_tag, flag_overrides=overrides)
     modules = [("bootstrap.js", bootstrap_js)]
 
     # 2. Core MV scripts + enabled plugins from plugins.js

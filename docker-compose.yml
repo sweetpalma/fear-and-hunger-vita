@@ -13,10 +13,7 @@ services:
     working_dir: /work
     volumes:
       - .:/work
-    command: >
-      bash -c "
-        python3 tools/js_compile.py &&
-        cmake -B build/vita -DCMAKE_TOOLCHAIN_FILE=$${VITASDK}/share/vita.toolchain.cmake -DVITA=ON -DCMAKE_BUILD_TYPE=Release &&
-        cmake --build build/vita -j$$(nproc) &&
-        cp build/vita/funger.vpk build/funger.vpk && ls -lh build/funger.vpk
-      "
+    # Entrypoint, not command: `docker compose run vita --debug` replaces a
+    # service's `command` but appends to its `entrypoint`. Args go to
+    # tools/js_compile.py (see tools/build_vita.sh).
+    entrypoint: ["bash", "tools/build_vita.sh"]
