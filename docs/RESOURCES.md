@@ -95,7 +95,7 @@ What it does:
 ### Measured Runtime Footprint on PS Vita
 
  - **Main Thread Stack:** 4 MB (`sceUserMainThreadStackSize`).
- - **Dedicated `HermesHeap` Pool:** **48 MB** (`sceKernelAllocMemBlock`, allocated before `vitaGL`/SDL2; `24 MB` init / `48 MB` max HadesGC cap)
+ - **Dedicated `HermesHeap` Pool:** **48 MB** (`sceKernelAllocMemBlock`, allocated before `vitaGL`/SDL2; HadesGC init and max both `48 MB`, sized to the pool)
    - `Scene_Boot`: ~2.5 MB
    - `Scene_Title`: ~10.3 MB
    - Dense dungeon maps & combat: **~15–30 MB**

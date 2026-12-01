@@ -28,8 +28,15 @@ bool JsRuntime::init() {
 #ifdef PLATFORM_VITA
     // Keep Hermes heap bounded inside Vita's 200 MB newlib heap so memalign(4 MB, 4 MB)
     // always succeeds alongside Canvas2D and battle sprites.
+    //
+    // Init == max on purpose. main.cpp already reserves the whole 48 MB as a dedicated
+    // sceKernelAllocMemBlock pool before vitaGL/SDL2 start (so HadesGC's 4 MB-aligned
+    // segments never fragment newlib's heap), so a smaller initial size does not save any
+    // memory -- it only makes the GC collect against a lower threshold and grow the heap in
+    // 4 MB steps during play, which costs collections we have already paid the address space
+    // for. Sizing the heap to the pool up front trades nothing for fewer collections.
     auto gc_cfg = ::hermes::vm::GCConfig::Builder()
-                      .withInitHeapSize(24 * 1024 * 1024)
+                      .withInitHeapSize(48 * 1024 * 1024)
                       .withMaxHeapSize(48 * 1024 * 1024)
                       .build();
     cfg_builder.withGCConfig(gc_cfg);

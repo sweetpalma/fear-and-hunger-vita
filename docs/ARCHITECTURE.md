@@ -74,7 +74,7 @@ flowchart TD
 - **[src/platform.cpp](../src/platform.cpp):**
   - **Responsibility:** Cross-platform paths, Vita clock boost (`444 MHz`), debug logger, and PAK single-file virtual archive loader (single-read TOC and zero-copy `read_file_text()` on Vita).
 - **[src/hermes/runtime.cpp](../src/hermes/runtime.cpp):**
-  - **Responsibility:** Static Hermes VM lifecycle (`24 MB` init / `48 MB` max Vita GC heap inside the isolated Hermes pool), AoT unit lookup and execution (`fh_find_aot_unit`), deferred script queue, frame tick, and async image completion flush.
+  - **Responsibility:** Static Hermes VM lifecycle (`48 MB` init and max Vita GC heap, sized to the isolated Hermes pool), AoT unit lookup and execution (`fh_find_aot_unit`), deferred script queue, frame tick, and async image completion flush.
 - **[src/hermes/bindings_*.cpp](../src/hermes/bindings_internal.h):**
   - **Responsibility:** Modular JSI host bindings split across `bindings_fs.cpp`, `bindings_canvas.cpp`, `bindings_render.cpp`, and `bindings_audio.cpp`.
 - **[src/image_loader.cpp](../src/image_loader.cpp):**
