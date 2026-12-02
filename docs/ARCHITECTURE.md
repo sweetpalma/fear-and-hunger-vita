@@ -33,7 +33,8 @@ flowchart TD
         Hermes["Static Hermes VM <br/>(src/native/hermes/)"]
         Loader["Async ImageLoader<br/>(src/native/gfx/image_loader.cpp)"]
         C2D["GPU Canvas2D<br/>(src/native/vendor/)"]
-        Tile["GPU Tile Maps<br/>(src/native/gfx/tilemap_renderer.cpp)"]
+        Tile["GPU Tile Maps<br/>(src/native/mv/tilemap_renderer.cpp)"]
+        Spr["GPU Sprite Batcher<br/>(src/native/mv/sprite_renderer.cpp)"]
         Ren["Hardware 2D Renderer (src/native/gfx/renderer.cpp)"]
         Aud["Audio Mixer (src/native/audio/audio.cpp)"]
         VFS["Platform Code (src/native/platform/platform.cpp)"]
@@ -50,6 +51,7 @@ flowchart TD
     Hermes --> Loader
     Hermes --> C2D
     Hermes --> Tile
+    Hermes --> Spr
     Hermes --> Ren
     Hermes --> Aud
     Hermes --> VFS
@@ -57,6 +59,7 @@ flowchart TD
     Loader --> VFS
     C2D --> Ren
     Tile --> Ren
+    Spr --> Ren
     Ren --> Mac
     Ren --> Vita
     Aud --> Mac
@@ -83,8 +86,10 @@ flowchart TD
   - **Responsibility:** Multi-threaded `pthread` worker pool (`mv_config::kImageLoaderThreads` threads, `mv_config::kImageLoaderStackBytes` stack each) that reads and decodes `.mvtex`/`.png` images on Vita's idle CPU cores without blocking the main thread.
 - **[src/native/gfx/canvas2d.cpp](../src/native/gfx/canvas2d.cpp):**
   - **Responsibility:** Lazy-allocated Canvas2D (0 bytes for empty/cleared mutable canvases), on-demand reloadable file-backed surfaces, zero-dependency **LZ4 `MVT2` (16-bit/half-res) & `MVTX` (32-bit)** decoder (`~30×` faster than `libpng`).
-- **[src/native/gfx/tilemap_renderer.cpp](../src/native/gfx/tilemap_renderer.cpp):**
+- **[src/native/mv/tilemap_renderer.cpp](../src/native/mv/tilemap_renderer.cpp):**
   - **Responsibility:** Batched GPU tilemap renderer drawing visible `18×14` lower/upper layers pass-by-pass, with animated autotiles (`A1`–`A4`) straight from GPU textures.
+- **[src/native/mv/sprite_renderer.cpp](../src/native/mv/sprite_renderer.cpp):**
+  - **Responsibility:** Batched GPU sprite renderer (`__native.renderSpriteBatch`) that consumes a packed `Float32Array` from `src/shim/core/pixi.js` in a single JSI call and merges consecutive same-texture / same-blendMode axis-aligned sprites into one `SDL_RenderGeometry` draw call while preserving exact z-order.
 - **[src/native/gfx/renderer.cpp](../src/native/gfx/renderer.cpp):**
   - **Responsibility:** Hardware-accelerated SDL OpenGLES renderer. Immediately drops CPU pixel buffers of file-backed images after GPU upload, enforces an LRU VRAM cache (`mv_config::kMaxVramBytes`) with OOM eviction retry, and provides a native GPU **TerraxLighting lightmap**.
 - **[src/native/audio/audio.cpp](../src/native/audio/audio.cpp):**
@@ -188,7 +193,8 @@ All C++ memory, cache, and threading budgets live in `namespace mv_config` insid
 
 ### Gameplay, UI & Lighting Optimizations
  
- - **Direct GPU Tilemap:** Moves all tile rendering from JavaScript to pass-batched C++ native calls (`src/native/gfx/tilemap_renderer.cpp`), keeping map rendering insanely fast.
+ - **Direct GPU Tilemap:** Moves all tile rendering from JavaScript to pass-batched C++ native calls (`src/native/mv/tilemap_renderer.cpp`), keeping map rendering insanely fast.
+ - **Batched GPU Sprite Rendering:** Packs `Sprite`, `TilingSprite`, and `_blendColor` passes from `src/shim/core/pixi.js` into a reusable `Float32Array` (15 floats/sprite) and submits them in a single JSI call (`__native.renderSpriteBatch` → `src/native/mv/sprite_renderer.cpp`), merging consecutive same-texture / same-blendMode axis-aligned sprites into one `SDL_RenderGeometry` draw call while preserving exact z-order.
  - **Native Lighting:** Replaces `TerraxLighting` heavy `866×630` software lightmask with a `204×156` GPU render target.
  - **GPU Window Updates:** Replaces software canvas window background tiling with a GPU-scaled rendering, saving ~10–15 MB of Canvas2D RAM in battle.
  - **Pathfinding Fix:** Builds a 1-shot O(1) spatial hash (`_fastOcc`) of non-through events for `Game_Character.findDirectionTo()` / `Game_Map.eventsXyNt()`, caps `Game_Event.searchLimit` at `8`, and adds a brief blocked chase cooldown, eliminating freezes when guards chase the player on 300+ event maps.

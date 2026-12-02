@@ -51,6 +51,22 @@ void install_render_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
 		return jsi::Value::undefined();
 	});
 
+	bind_fn(rt, native, "renderSpriteBatch", 2, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+		if (count < 2 || !args[0].isObject()) return jsi::Value::undefined();
+		int n = to_i32(rt, args[1], 0);
+		if (n <= 0) return jsi::Value::undefined();
+		jsi::Object obj = args[0].asObject(rt);
+		if (!obj.isArrayBuffer(rt)) return jsi::Value::undefined();
+		jsi::ArrayBuffer ab = obj.getArrayBuffer(rt);
+		size_t max_sprites = ab.size(rt) / (SpriteRenderer::kSpriteStride * sizeof(float));
+		size_t sprite_count = std::min(static_cast<size_t>(n), max_sprites);
+		if (sprite_count > 0) {
+			const float* data = reinterpret_cast<const float*>(ab.data(rt));
+			self->sprite_renderer().render_packed(*self, self->renderer(), data, sprite_count);
+		}
+		return jsi::Value::undefined();
+	});
+
 	bind_fn(rt, native, "tilemapSetData", 3, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
 		if (count < 3 || !args[2].isObject()) return jsi::Value::undefined();
 		int w = to_i32(rt, args[0]);

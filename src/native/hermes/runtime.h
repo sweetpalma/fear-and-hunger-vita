@@ -4,7 +4,8 @@
 #include "gfx/canvas2d.h"
 #include "gfx/image_loader.h"
 #include "gfx/renderer.h"
-#include "gfx/tilemap_renderer.h"
+#include "mv/sprite_renderer.h"
+#include "mv/tilemap_renderer.h"
 
 #include <memory>
 #include <string>
@@ -48,6 +49,7 @@ public:
 	Renderer& renderer() { return renderer_; }
 	AudioEngine& audio() { return audio_; }
 	TilemapRenderer& tilemap() { return tilemap_; }
+	SpriteRenderer& sprite_renderer() { return sprite_renderer_; }
 	ImageLoader& image_loader() { return image_loader_; }
 
 private:
@@ -57,6 +59,7 @@ private:
 	Renderer& renderer_;
 	AudioEngine& audio_;
 	TilemapRenderer tilemap_;
+	SpriteRenderer sprite_renderer_;
 	ImageLoader image_loader_;
 	std::unique_ptr<facebook::hermes::HermesRuntime> rt_;
 

@@ -466,6 +466,88 @@ void Renderer::draw_canvas_batch(int canvas_id, const Canvas2D& canvas,
 					   indices.data(), static_cast<int>(indices.size()));
 }
 
+void Renderer::draw_canvas_colored_batch(int canvas_id, const Canvas2D& canvas,
+										 const ColoredQuad* quads, size_t count, int blend_mode) {
+	if (!quads || count == 0) return;
+	if (headless_) {
+		for (size_t i = 0; i < count; ++i) {
+			const auto& q = quads[i];
+			uint32_t tint = (static_cast<uint32_t>(q.r) << 16) |
+							(static_cast<uint32_t>(q.g) << 8) |
+							static_cast<uint32_t>(q.b);
+			draw_canvas(canvas_id, canvas, q.sx, q.sy, q.sw, q.sh,
+						q.dx, q.dy, q.dw, q.dh, q.a / 255.0f, 0.0f, 0.0f, 0.0f, tint, blend_mode);
+		}
+		return;
+	}
+	if (canvas.is_empty_transparent()) return;
+	SDL_Texture* tex = sync_texture(canvas_id, canvas);
+	if (!tex) return;
+
+	int pw = canvas.phys_width();
+	int ph = canvas.phys_height();
+	if (pw <= 0 || ph <= 0) return;
+
+	SDL_BlendMode sdl_blend = SDL_BLENDMODE_BLEND;
+	if (blend_mode == 1) sdl_blend = SDL_BLENDMODE_ADD;
+	else if (blend_mode == 2) sdl_blend = SDL_BLENDMODE_MOD;
+	SDL_SetTextureBlendMode(tex, sdl_blend);
+	SDL_SetTextureAlphaMod(tex, 255);
+	SDL_SetTextureColorMod(tex, 255, 255, 255);
+
+	float uv_scale = canvas.is_half_res() ? 0.5f : 1.0f;
+	float inv_w = uv_scale / static_cast<float>(pw);
+	float inv_h = uv_scale / static_cast<float>(ph);
+
+	static std::vector<SDL_Vertex> verts;
+	static std::vector<int> indices;
+	verts.resize(count * 4);
+	indices.resize(count * 6);
+
+	float eps_u = 0.01f / static_cast<float>(pw);
+	float eps_v = 0.01f / static_cast<float>(ph);
+	for (size_t i = 0; i < count; ++i) {
+		const auto& q = quads[i];
+		float u0 = q.sx * inv_w + eps_u;
+		float v0 = q.sy * inv_h + eps_v;
+		float u1 = (q.sx + q.sw) * inv_w - eps_u;
+		float v1 = (q.sy + q.sh) * inv_h - eps_v;
+
+		float x0 = q.dx;
+		float y0 = q.dy;
+		float x1 = q.dx + q.dw;
+		float y1 = q.dy + q.dh;
+		if (q.dw < 0.0f) {
+			std::swap(x0, x1);
+			std::swap(u0, u1);
+		}
+		if (q.dh < 0.0f) {
+			std::swap(y0, y1);
+			std::swap(v0, v1);
+		}
+
+		SDL_Color col{q.r, q.g, q.b, q.a};
+		size_t vb = i * 4;
+		verts[vb + 0] = {{x0, y0}, col, {u0, v0}};
+		verts[vb + 1] = {{x1, y0}, col, {u1, v0}};
+		verts[vb + 2] = {{x1, y1}, col, {u1, v1}};
+		verts[vb + 3] = {{x0, y1}, col, {u0, v1}};
+
+		size_t ib = i * 6;
+		int base = static_cast<int>(vb);
+		indices[ib + 0] = base + 0;
+		indices[ib + 1] = base + 1;
+		indices[ib + 2] = base + 2;
+		indices[ib + 3] = base + 0;
+		indices[ib + 4] = base + 2;
+		indices[ib + 5] = base + 3;
+	}
+
+	SDL_RenderGeometry(sdl_renderer_, tex,
+					   verts.data(), static_cast<int>(verts.size()),
+					   indices.data(), static_cast<int>(indices.size()));
+}
+
 void Renderer::draw_solid_rect(float x, float y, float w, float h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
 	if (a == 0 || w <= 0 || h <= 0) return;
 	if (headless_) {

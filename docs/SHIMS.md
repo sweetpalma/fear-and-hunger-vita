@@ -71,7 +71,7 @@ Author-written frame counts stay uncompensated and so run at roughly half speed 
    - **Key Native Bridges (`__native.*`):** `canvasCreate`, `canvasCreateHandle`, `canvasDestroy`, `canvasResize`, `canvasLoadImageAsync`, `canvasLoadImage`, `canvasDrawImage`, `canvasFillRect`, `canvasClearRect`, `canvasFillText`, `canvasGetImageData`, `canvasPutImageData`, `evalScript`, etc.
  - **[core/pixi.js](../src/shim/core/pixi.js):**
    - **Role:** Lightweight native-backed PixiJS v4 replacement (`Container`, `Sprite`, `TilingSprite`, `Graphics`, `Texture`, `BaseTexture`, `RenderTexture`, `Filter` stubs) and recursive scene-graph renderer (`NativeRenderer`).
-   - **Key Native Bridges (`__native.*`):** `renderBegin`, `renderEnd`, `renderDraw`, `renderRect`, `renderTilemap`, `renderLightmap`, `tilemapSetFlags`, `canvasDestroy`
+   - **Key Native Bridges (`__native.*`):** `renderBegin`, `renderEnd`, `renderSpriteBatch`, `renderDraw`, `renderRect`, `renderTilemap`, `renderLightmap`, `tilemapSetFlags`, `canvasDestroy`
  - **[mv/core.js](../src/shim/mv/core.js):**
    - **Role:** Early `rpg_core.js` hooks (`rpgcore` phase): forces the Canvas renderer path, stubs video playback, and replaces `WebAudio` with native `stb_vorbis` / SDL2 audio.
    - **Key Native Bridges (`__native.*`):** `audioLoad`, `audioPlay`, `audioStop`, `audioPos`, `audioUpdate`
@@ -129,7 +129,7 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
    - Calls `stage.updateTransform()`.
    - Calls `__native.renderBegin()`.
    - Recursively walks the scene tree (`_renderNode`), skipping invisible nodes, closed `Window`s (`openness <= 0`), zero-scale or zero-alpha subtrees, and off-screen sprites (viewport-culled against `[-64..880, -64..688]`).
-   - Dispatches GPU `Tilemap` layers (`_gpuTileLayer`) to `__native.renderTilemap`, GPU `TerraxLighting` layers (`_gpuLightmask`) to `_renderGpuLights()` → `__native.renderLightmap`, `PIXI.Graphics` fills (e.g. screen fade) to `__native.renderRect`, and `Sprite`/`TilingSprite` draws to `__native.renderDraw`.
+   - Dispatches GPU `Tilemap` layers (`_gpuTileLayer`) to `__native.renderTilemap`, GPU `TerraxLighting` layers (`_gpuLightmask`) to `_renderGpuLights()` → `__native.renderLightmap`, `PIXI.Graphics` fills (e.g. screen fade) to `__native.renderRect`, and packs `Sprite`/`TilingSprite`/`_blendColor` draws into a reusable `Float32Array` (512 sprites × 15 floats) flushed via `__native.renderSpriteBatch` (`src/native/mv/sprite_renderer.cpp`) before any non-sprite draw or `renderEnd` (falling back to `__native.renderDraw` if unavailable).
    - Calls `__native.renderEnd()` and logs a 60-frame `RenProf` breakdown (`xform`, `begin`, `walk+draw`, `present`, `draws/f`).
 
 ### [mv_core.js](../src/shim/mv/core.js)
@@ -163,7 +163,7 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
 
 ### [render.js](../src/shim/mv/render.js)
 
- - **Direct GPU Tile Maps:** Overrides `Tilemap._createLayers`, `setData`, `updateTransform`, `_paintAllTiles`, and `_updateLayerPositions` to hand map data and tile flags directly to `src/native/gfx/tilemap_renderer.cpp`. Throttles `Tilemap._sortChildren` to every 8th frame.
+ - **Direct GPU Tile Maps:** Overrides `Tilemap._createLayers`, `setData`, `updateTransform`, `_paintAllTiles`, and `_updateLayerPositions` to hand map data and tile flags directly to `src/native/mv/tilemap_renderer.cpp`. Throttles `Tilemap._sortChildren` to every 8th frame.
  - **Native GPU Lighting:** Replaces `Spriteset_Map.prototype.createLightmask` with a lightweight `_gpuLightmask` container that scans map event notes (`light`, `fire`, `flashlight`, `daynight`) once per map and feeds active player/torch lights (with flicker, light IDs, and kill switches) to `__native.renderLightmap()` (`< 1 ms/frame`).
  - **Lazy Pictures:** Lazy `Sprite_Picture` creation on-demand in `Spriteset_Base` (using `global.Graphics`, not shadowed `PIXI.Graphics` from `pixi.js`) + empty-picture fast-path.
  - **Lazy Character Sprites** (`lazyCharacterSprites`)**:** About half the events on a dense map are triggers or light markers with no graphic on any page (161 of 328 on Map001), yet MV builds a `Sprite_Character` for each, costing an `update()` call and a scene-graph node every frame. Those sprites are skipped and created on demand if the event is ever given a graphic (`setImage`/`setTileImage`) or requests a balloon or animation. Skipped ids are tracked in a closure map, so the hooks are O(1) and nothing is written onto `Game_Event`.

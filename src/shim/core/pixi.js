@@ -251,8 +251,48 @@
 		ZLayer: Container
 	};
 
-	// Scene-graph recursive renderer -> __native.renderDraw / renderRect
+	// Scene-graph recursive renderer -> batched __native.renderSpriteBatch / renderRect
 	var _renderDrawCount = 0;
+	var _hasSpriteBatch = (typeof __native.renderSpriteBatch === 'function' && typeof Float32Array === 'function');
+	var _batchCap = 512;
+	var _batchStride = 15;
+	var _batchBuf = _hasSpriteBatch ? new Float32Array(_batchCap * _batchStride) : null;
+	var _batchCount = 0;
+
+	function _flushSpriteBatch() {
+		if (_batchCount > 0) {
+			__native.renderSpriteBatch(_batchBuf.buffer, _batchCount);
+			_batchCount = 0;
+		}
+	}
+
+	function _queueSprite(cid, sx, sy, sw, sh, dx, dy, dw, dh, alpha, rot, px, py, tint, blend) {
+		_renderDrawCount++;
+		if (!_hasSpriteBatch) {
+			__native.renderDraw(cid, sx, sy, sw, sh, dx, dy, dw, dh, alpha, rot, px, py, tint, blend);
+			return;
+		}
+		if (_batchCount >= _batchCap) _flushSpriteBatch();
+		var o = _batchCount * _batchStride;
+		var b = _batchBuf;
+		b[o]      = cid;
+		b[o + 1]  = sx;
+		b[o + 2]  = sy;
+		b[o + 3]  = sw;
+		b[o + 4]  = sh;
+		b[o + 5]  = dx;
+		b[o + 6]  = dy;
+		b[o + 7]  = dw;
+		b[o + 8]  = dh;
+		b[o + 9]  = alpha;
+		b[o + 10] = rot;
+		b[o + 11] = px;
+		b[o + 12] = py;
+		b[o + 13] = tint;
+		b[o + 14] = blend;
+		_batchCount++;
+	}
+
 	function _renderNode(node, px, py, sx, sy, alpha) {
 		if (!node || !node.visible) return;
 		if (typeof global.Window === 'function' && node instanceof global.Window && node.openness <= 0) return;
@@ -283,6 +323,7 @@
 					tm._gpuFlagsRef = tm.flags;
 					__native.tilemapSetFlags(tm.flags);
 				}
+				_flushSpriteBatch();
 				_renderDrawCount++;
 				__native.renderTilemap(
 					node._gpuTileLayer,
@@ -298,12 +339,14 @@
 		}
 		// GPU Lightmap layer (replaces TerraxLighting's 866x630 software lightmask)
 		if (node._gpuLightmask && typeof node._renderGpuLights === 'function') {
+			_flushSpriteBatch();
 			_renderDrawCount++;
 			node._renderGpuLights();
 			return;
 		}
 		// Graphics shapes (e.g. ScreenSprite fade)
 		if (node instanceof Graphics && node._shapes.length > 0 && !node.isMask) {
+			_flushSpriteBatch();
 			for (var s = 0; s < node._shapes.length; s++) {
 				var sh = node._shapes[s];
 				var r = (sh.color >> 16) & 0xFF;
@@ -327,8 +370,7 @@
 					var totalH = node._tileHeight * nsy;
 					for (var ty = oy; ty < totalH; ty += th) {
 						for (var tx = ox; tx < totalW; tx += tw) {
-							_renderDrawCount++;
-							__native.renderDraw(
+							_queueSprite(
 								src._id, fr.x, fr.y, fr.width, fr.height,
 								nx + tx, ny + ty, tw, th,
 								curAlpha, 0, 0, 0, node.tint || 0xFFFFFF, node.blendMode || 0
@@ -361,8 +403,7 @@
 						var tb = Math.max(0, Math.min(255, (tint & 255) + tone[2]));
 						tint = (tr << 16) | (tg << 8) | tb;
 					}
-					_renderDrawCount++;
-					__native.renderDraw(
+					_queueSprite(
 						src2._id, fr2.x, fr2.y, fr2.width, fr2.height,
 						rx, ry, dw, dh,
 						curAlpha, node.rotation || 0, ax, ay,
@@ -374,8 +415,7 @@
 						var bcAlpha = curAlpha * (bc[3] / 255);
 						if (bcAlpha > 0.004) {
 							var bcTint = ((bc[0] & 255) << 16) | ((bc[1] & 255) << 8) | (bc[2] & 255);
-							_renderDrawCount++;
-							__native.renderDraw(
+							_queueSprite(
 								src2._id, fr2.x, fr2.y, fr2.width, fr2.height,
 								rx, ry, dw, dh,
 								bcAlpha, node.rotation || 0, ax, ay,
@@ -419,7 +459,9 @@
 				stage.updateTransform();
 			}
 			__native.renderBegin();
+			_batchCount = 0;
 			_renderNode(stage, 0, 0, 1, 1, 1);
+			_flushSpriteBatch();
 			__native.renderEnd();
 			return;
 		}
@@ -431,7 +473,9 @@
 		__native.renderBegin();
 		var t2 = __native.now();
 		_renderDrawCount = 0;
+		_batchCount = 0;
 		_renderNode(stage, 0, 0, 1, 1, 1);
+		_flushSpriteBatch();
 		var t3 = __native.now();
 		__native.renderEnd();
 		var t4 = __native.now();
