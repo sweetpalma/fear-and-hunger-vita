@@ -423,6 +423,51 @@ bool write_file_text(const std::string& full_path, const std::string& text) {
     return write_file_bytes(full_path, reinterpret_cast<const uint8_t*>(text.data()), text.size());
 }
 
+namespace {
+std::mutex g_write_streams_mu;
+std::unordered_map<int, FILE*> g_write_streams;
+int g_next_write_stream_id = 1;
+} // namespace
+
+int open_write_stream(const std::string& full_path) {
+    size_t slash = full_path.find_last_of('/');
+    if (slash != std::string::npos) {
+        ensure_dir(full_path.substr(0, slash));
+    }
+    FILE* f = std::fopen(full_path.c_str(), "wb");
+    if (!f) return -1;
+    std::lock_guard<std::mutex> lock(g_write_streams_mu);
+    int id = g_next_write_stream_id++;
+    g_write_streams[id] = f;
+    return id;
+}
+
+bool write_stream_chunk(int handle, const char* data, size_t len) {
+    FILE* f = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_write_streams_mu);
+        auto it = g_write_streams.find(handle);
+        if (it == g_write_streams.end()) return false;
+        f = it->second;
+    }
+    if (len == 0) return true;
+    return std::fwrite(data, 1, len, f) == len;
+}
+
+bool close_write_stream(int handle) {
+    FILE* f = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_write_streams_mu);
+        auto it = g_write_streams.find(handle);
+        if (it == g_write_streams.end()) return false;
+        f = it->second;
+        g_write_streams.erase(it);
+    }
+    bool ok = (std::fflush(f) == 0) && (std::ferror(f) == 0);
+    if (std::fclose(f) != 0) ok = false;
+    return ok;
+}
+
 bool delete_file(const std::string& full_path) {
     return std::remove(full_path.c_str()) == 0;
 }

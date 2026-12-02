@@ -239,6 +239,7 @@
         patches: [
             'DataManager.loadGlobalInfo',
             'DataManager.saveGlobalInfo',
+            'DataManager.saveGameWithoutRescue',
             'StorageManager.localFileDirectoryPath',
             'StorageManager.localFileExists',
             'StorageManager.saveToLocalFile',
@@ -348,6 +349,140 @@
                     StorageManager.remove = function(savefileId) {
                         _vitaGlobalInfoCache = undefined;
                         return _origSmRemove.call(this, savefileId);
+                    };
+                }
+                // Stream save JSON directly to disk in 32 KB chunks instead of calling
+                // JSON.stringify() on the entire save object graph. On Vita, saves >1.03 MB
+                // cause Hermes's JSONStringifyer SmallVector<char16_t> to double from 2.06 MB
+                // to 4.12 MB, which aborts with LLVM OOM when Newlib heap is fragmented.
+                if (typeof __native.writeOpen === 'function' && typeof global.JsonEx !== 'undefined') {
+                    var _origSaveGameWithoutRescue = DataManager.saveGameWithoutRescue;
+                    var _hasOwn = Object.prototype.hasOwnProperty;
+                    var _CHUNK_BYTES = 32768;
+
+                    global.JsonEx.stringifyToFile = function(object, filePath) {
+                        var circular = [];
+                        global.JsonEx._id = 1;
+                        var fd = -1;
+                        var writeErr = null;
+                        try {
+                            var encoded = global.JsonEx._encode(object, circular, 0);
+                            fd = __native.writeOpen(filePath);
+                            if (fd < 0) {
+                                throw new Error('Failed to open save file: ' + filePath);
+                            }
+                            var buf = [];
+                            var bufLen = 0;
+                            function flush() {
+                                if (buf.length === 0) return;
+                                var chunk = buf.join('');
+                                buf.length = 0;
+                                bufLen = 0;
+                                if (!__native.writeChunk(fd, chunk)) {
+                                    throw new Error('Failed to write save chunk: ' + filePath);
+                                }
+                            }
+                            function emit(s) {
+                                buf.push(s);
+                                bufLen += s.length;
+                                if (bufLen >= _CHUNK_BYTES) flush();
+                            }
+                            function emitResolved(val) {
+                                if (val === null) {
+                                    emit('null');
+                                    return;
+                                }
+                                var t = typeof val;
+                                if (t === 'string') {
+                                    emit(JSON.stringify(val));
+                                    return;
+                                }
+                                if (t === 'number') {
+                                    emit(isFinite(val) ? String(val) : 'null');
+                                    return;
+                                }
+                                if (t === 'boolean') {
+                                    emit(val ? 'true' : 'false');
+                                    return;
+                                }
+                                if (Array.isArray(val)) {
+                                    emit('[');
+                                    for (var i = 0, len = val.length; i < len; i++) {
+                                        if (i > 0) emit(',');
+                                        var el = val[i];
+                                        if (el !== null && typeof el === 'object' && typeof el.toJSON === 'function') {
+                                            el = el.toJSON(String(i));
+                                        }
+                                        var et = typeof el;
+                                        if (et === 'undefined' || et === 'function' || et === 'symbol') {
+                                            emit('null');
+                                        } else {
+                                            emitResolved(el);
+                                        }
+                                    }
+                                    emit(']');
+                                    return;
+                                }
+                                emit('{');
+                                var first = true;
+                                for (var key in val) {
+                                    if (!_hasOwn.call(val, key)) continue;
+                                    var kv = val[key];
+                                    if (kv !== null && typeof kv === 'object' && typeof kv.toJSON === 'function') {
+                                        kv = kv.toJSON(key);
+                                    }
+                                    var kt = typeof kv;
+                                    if (kt === 'undefined' || kt === 'function' || kt === 'symbol') continue;
+                                    if (!first) emit(',');
+                                    first = false;
+                                    emit(JSON.stringify(key));
+                                    emit(':');
+                                    emitResolved(kv);
+                                }
+                                emit('}');
+                            }
+                            var root = encoded;
+                            if (root !== null && typeof root === 'object' && typeof root.toJSON === 'function') {
+                                root = root.toJSON('');
+                            }
+                            var rt = typeof root;
+                            if (rt === 'undefined' || rt === 'function' || rt === 'symbol') {
+                                emit('null');
+                            } else {
+                                emitResolved(root);
+                            }
+                            flush();
+                        } catch (e) {
+                            writeErr = e;
+                        } finally {
+                            if (fd >= 0) {
+                                var closedOk = __native.writeClose(fd);
+                                if (!closedOk && !writeErr) {
+                                    writeErr = new Error('Failed to close save file: ' + filePath);
+                                }
+                            }
+                            global.JsonEx._cleanMetadata(object);
+                            global.JsonEx._restoreCircularReference(circular);
+                        }
+                        if (writeErr) throw writeErr;
+                    };
+
+                    DataManager.saveGameWithoutRescue = function(savefileId) {
+                        if (!StorageManager.isLocalMode()) {
+                            return _origSaveGameWithoutRescue.call(this, savefileId);
+                        }
+                        var filePath = StorageManager.localFilePath(savefileId);
+                        global.JsonEx.stringifyToFile(this.makeSaveContents(), filePath);
+                        this._lastAccessedId = savefileId;
+                        var globalInfo = this.loadGlobalInfo() || [];
+                        globalInfo[savefileId] = this.makeSavefileInfo();
+                        this.saveGlobalInfo(globalInfo);
+                        if (typeof global.OrangeAutoSave !== 'undefined' &&
+                            global.OrangeAutoSave.Param &&
+                            global.OrangeAutoSave.Param.autoSaveSlot) {
+                            global.OrangeAutoSave.Param.currentSaveSlot = savefileId;
+                        }
+                        return true;
                     };
                 }
             }

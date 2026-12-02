@@ -88,6 +88,25 @@ void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self)
         return jsi::Value(platform::write_file_text(path, text));
     });
 
+    bind_fn(rt, native, "writeOpen", 1, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 1) return jsi::Value(-1);
+        std::string path = platform::resolve_game_path(to_str(rt, args[0]));
+        return jsi::Value(platform::open_write_stream(path));
+    });
+
+    bind_fn(rt, native, "writeChunk", 2, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 2) return jsi::Value(false);
+        int handle = static_cast<int>(to_num(rt, args[0], -1.0));
+        std::string chunk = to_str(rt, args[1]);
+        return jsi::Value(platform::write_stream_chunk(handle, chunk.data(), chunk.size()));
+    });
+
+    bind_fn(rt, native, "writeClose", 1, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+        if (count < 1) return jsi::Value(false);
+        int handle = static_cast<int>(to_num(rt, args[0], -1.0));
+        return jsi::Value(platform::close_write_stream(handle));
+    });
+
     bind_fn(rt, native, "fileExists", 1, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
         if (count < 1) return jsi::Value(false);
         std::string path = platform::resolve_game_path(to_str(rt, args[0]));

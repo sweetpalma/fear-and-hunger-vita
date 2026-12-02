@@ -18,6 +18,9 @@ bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out);
 bool read_file_text(const std::string& full_path, std::string& out);
 bool write_file_bytes(const std::string& full_path, const uint8_t* data, size_t len);
 bool write_file_text(const std::string& full_path, const std::string& text);
+int open_write_stream(const std::string& full_path);
+bool write_stream_chunk(int handle, const char* data, size_t len);
+bool close_write_stream(int handle);
 bool delete_file(const std::string& full_path);
 void ensure_dir(const std::string& dir_path);
 

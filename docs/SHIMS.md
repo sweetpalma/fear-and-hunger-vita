@@ -76,8 +76,8 @@ Author-written frame counts stay uncompensated and so run at roughly half speed 
    - **Role:** Early `rpg_core.js` hooks (`rpgcore` phase): forces the Canvas renderer path, stubs video playback, and replaces `WebAudio` with native `stb_vorbis` / SDL2 audio.
    - **Key Native Bridges (`__native.*`):** `audioLoad`, `audioPlay`, `audioStop`, `audioPos`, `audioUpdate`
  - **[data_save.js](../src/shim/data_save.js):**
-   - **Role:** Lazy database and map-script loaders, `$dataMap` LRU, plain-JSON saves, and the fast `JsonEx` encoder/decoder.
-   - **Key Native Bridges (`__native.*`):** `readText`, `fileExists`, `saveDir`, `gameDir`
+   - **Role:** Lazy database and map-script loaders, `$dataMap` LRU, plain-JSON chunked streaming saves, and the fast `JsonEx` encoder/decoder.
+   - **Key Native Bridges (`__native.*`):** `readText`, `fileExists`, `saveDir`, `gameDir`, `writeOpen`, `writeChunk`, `writeClose`
  - **[memory.js](../src/shim/memory.js):**
    - **Role:** Deterministic scene teardown + smart GC, `ImageCache` LRU trim, `Bitmap` zero-duplication overrides, GPU-scaled `Window._refreshBack`.
    - **Key Native Bridges (`__native.*`):** `gc`, `memUsageMB`, `canvasStats`, `canvasDestroy`, `canvasAdjustTone`
@@ -138,6 +138,7 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
  - **`DataManager.loadDataFile`:** Intercepts `Troops.json` (served via ES6 `Proxy` from `data/troops/<id>.json`, LRU cap 8) and `CommonEvents.json` (lazy `.list` getters from `data/common_events/<id>.json`, LRU cap 128).
  - **`DataManager.loadMapData`:** Caches the last 4 parsed `$dataMap` objects and attaches lazy `.list` getters for split `data/map_scripts/<MapXXX>/<eventId>.json` event command lists (LRU cap 96).
  - **`DataManager.loadGlobalInfo` & `StorageManager`:** Caches `global.rpgsave` in memory and writes plain UTF-8 JSON saves (instead of `LZString.compressToBase64()`, which exhausts Hermes's HiddenClass/SymbolID table), while transparently decompressing legacy LZString saves on read.
+ - **Chunked Streaming Saves (`DataManager.saveGameWithoutRescue` / `JsonEx.stringifyToFile`):** On Vita, saves exceeding ~1.03 MB cause Hermes's `JSONStringifyer` `SmallVector<char16_t>` to double from 2.06 MB to 4.12 MB via `realloc()`, aborting with `LLVM ERROR: out of memory` when `Newlib heap` is fragmented and `ScePhyMemPartGame` has <4 MB free. `JsonEx.stringifyToFile` encodes via `JsonEx._encode`, walks the graph recursively, and flushes 32 KB chunks directly to disk through `__native.writeOpen` / `writeChunk` / `writeClose` (calling `JSON.stringify` only on individual keys/strings), always closing the handle and restoring circular refs/metadata in `finally` so `DataManager.saveGame`'s backup-rescue path stays intact.
  - **Fast `JsonEx`:** Replaces `_encode` / `_decode` / `_cleanMetadata` with allocation-light versions (100% compatible with the MV `.rpgsave` format) that avoid `RegExp`, `Object.keys().forEach()`, and primitive recursion across 3,500+ switches and variables.
 
 ### [memory.js](../src/shim/memory.js)
