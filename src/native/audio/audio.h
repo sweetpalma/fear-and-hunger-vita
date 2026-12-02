@@ -1,8 +1,14 @@
 #pragma once
 
+#include "platform/platform.h"
+
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <mutex>
+#include <pthread.h>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,9 +33,42 @@ public:
 	size_t memory_bytes() const;
 
 private:
+	// Owned via shared_ptr so the background streamer thread can decode from
+	// FILE* / stb_vorbis without ever holding AudioEngine::mu_.
+	// The SDL audio callback (mix) only reads pcm_ring via lock-free atomics.
+	struct StreamState {
+		std::mutex dec_mu;
+		FILE* file = nullptr;
+		std::unique_ptr<char[]> io_buf;
+		size_t io_buf_size = 0;
+		stb_vorbis* vorbis = nullptr;
+
+		std::unique_ptr<int16_t[]> pcm_ring; // ring_cap * 2 int16_t stereo samples
+		size_t ring_cap = 0;                 // power of 2
+		std::atomic<uint64_t> write_pos{0};
+		std::atomic<uint64_t> read_pos{0};
+		std::atomic<bool> active{false};
+		std::atomic<bool> loop{false};
+		std::atomic<bool> eof{false};
+		std::atomic<bool> closed{false};
+
+		~StreamState();
+		void close_locked();
+		void close();
+		size_t buffered_frames() const;
+		size_t decode_into_ring_locked(size_t max_frames, int16_t* tmp, size_t tmp_frames);
+		int read_pcm(int16_t* dst, int want_frames, bool& out_eof);
+	};
+
 	struct Sound {
+		// In-memory path (small SEs <= kSeCacheMaxFileBytes)
 		std::shared_ptr<const std::vector<uint8_t>> ogg_data;
 		stb_vorbis* vorbis = nullptr;
+		// Async streaming path (large BGM/BGS/ME > kSeCacheMaxFileBytes)
+		bool is_streamed = false;
+		platform::FileSlice stream_slice;
+		std::shared_ptr<StreamState> stream;
+
 		int channels = 2;
 		int sample_rate = 44100;
 		bool playing = false;
@@ -51,9 +90,16 @@ private:
 	};
 
 	static void sdl_callback(void* userdata, uint8_t* stream, int len);
+	static void* stream_trampoline(void* arg);
+	static bool open_stream_state(const platform::FileSlice& slice,
+	                              StreamState& st,
+	                              int& out_channels,
+	                              int& out_sample_rate,
+	                              int& out_err);
+	void stream_loop();
 	void mix(int16_t* out, int frames);
-	void close_sound(Sound& s);
-	void evict_stopped_locked();
+	void close_sound(Sound& s, std::vector<std::shared_ptr<StreamState>>& deferred_close);
+	void evict_stopped_locked(std::vector<std::shared_ptr<StreamState>>& deferred_close);
 
 	bool headless_ = false;
 	uint32_t dev_id_ = 0;
@@ -66,4 +112,11 @@ private:
 	size_t se_cache_bytes_ = 0;
 	std::vector<int16_t> scratch_;
 	std::vector<float> acc_;
+
+	// Background OGG -> PCM streamer thread
+	pthread_t stream_thread_{};
+	bool stream_thread_started_ = false;
+	std::mutex stream_cv_mu_;
+	std::condition_variable stream_cv_;
+	std::atomic<bool> stream_running_{false};
 };

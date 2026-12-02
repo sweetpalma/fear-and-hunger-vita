@@ -148,7 +148,7 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
 `mv.rpg-core` runs in the `rpgcore` phase, immediately after `rpg_core.js` executes:
 
 - **`Graphics` Overrides:** Forces Canvas renderer mode (`isWebGL = false`, `_createRenderer` creates `PIXI.CanvasRenderer`), marks fonts immediately loaded (`isFontLoaded = true`), logs `Graphics.printError` to `debug.log`, and stubs `playVideo`/`isVideoPlaying` (skips `movies/intro.webm`).
-- **`WebAudio` Replacement:** Routes `WebAudio` instances directly to C++ `AudioEngine` via `__native.audioLoad`, `audioPlay`, `audioStop`, `audioPos`, and `audioUpdate` (with live `volume`, `pitch`, and `pan` setters).
+- **`WebAudio` Replacement:** Routes `WebAudio` instances directly to C++ `AudioEngine` via `__native.audioLoad`, `audioPlay`, `audioStop`, `audioPos`, `audioIsPlaying`, and `audioUpdate` (with live `volume`, `pitch`, and `pan` setters). If `__native.audioPlay` returns `false` (e.g., a rarely-used static SE like Save was evicted from `AudioEngine`'s 24-slot mixer table), `WebAudio.prototype.play` transparently reloads `this._url` and replays it.
 
 `mv.graphics-late` then re-applies `isFontLoaded` and guards `Graphics._clearUpperCanvas` in the `onload` phase.
 

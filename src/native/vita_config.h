@@ -35,17 +35,23 @@ constexpr size_t kMaxVramBytes             =  64 * kMiB;
 #endif
 
 // --- Audio Mixer & SE Cache (src/native/audio/audio.cpp) ---
-constexpr size_t kSeCacheMaxFileBytes      = 256 * kKiB; // Cache small SEs (<= 256 KB)
+constexpr size_t kSeCacheMaxFileBytes      = 256 * kKiB; // Cache small SEs (<= 256 KB); stream larger OGGs
 constexpr size_t kMaxActiveSounds          =  24;
 #ifdef PLATFORM_VITA
 constexpr size_t kSeCacheMaxTotalBytes     =   2 * kMiB;
 constexpr size_t kSeCacheMaxEntries        =  32;
 constexpr size_t kStoppedAudioMaxBytes     =   0;        // Free stopped large BGMs immediately on Vita
+constexpr size_t kAudioStreamBufBytes      =  32 * kKiB; // Per-stream stdio read buffer (~2s of 128 kbps OGG)
+constexpr size_t kAudioStreamRingFrames    =  32768;     // Power-of-2 stereo PCM ring (~128 KB = ~743 ms at 44.1 kHz)
+constexpr size_t kAudioStreamStackBytes    = 256 * kKiB; // Dedicated streamer thread stack
 constexpr int    kAudioBufferSamples       = 2048;       // ~46.4 ms (multiple of 64 for sceAudioOutOpenPort)
 #else
 constexpr size_t kSeCacheMaxTotalBytes     =   4 * kMiB;
 constexpr size_t kSeCacheMaxEntries        =  48;
 constexpr size_t kStoppedAudioMaxBytes     =   8 * kMiB;
+constexpr size_t kAudioStreamBufBytes      =  64 * kKiB;
+constexpr size_t kAudioStreamRingFrames    =  32768;     // Power-of-2 stereo PCM ring (~128 KB = ~743 ms at 44.1 kHz)
+constexpr size_t kAudioStreamStackBytes    = 256 * kKiB;
 constexpr int    kAudioBufferSamples       = 1024;
 #endif
 

@@ -4,6 +4,8 @@
 
 #include <SDL.h>
 #include <algorithm>
+#include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -16,7 +18,117 @@ using mv_config::kSeCacheMaxFileBytes;
 using mv_config::kSeCacheMaxTotalBytes;
 using mv_config::kSeCacheMaxEntries;
 using mv_config::kStoppedAudioMaxBytes;
+using mv_config::kAudioStreamBufBytes;
+using mv_config::kAudioStreamRingFrames;
+using mv_config::kAudioStreamStackBytes;
 using mv_config::kMaxActiveSounds;
+
+// --- StreamState ---
+
+AudioEngine::StreamState::~StreamState() {
+	close();
+}
+
+void AudioEngine::StreamState::close_locked() {
+	active.store(false, std::memory_order_relaxed);
+	closed.store(true, std::memory_order_release);
+	if (vorbis) {
+		stb_vorbis_close(vorbis);
+		vorbis = nullptr;
+	}
+	if (file) {
+		std::fclose(file);
+		file = nullptr;
+	}
+	io_buf.reset();
+	io_buf_size = 0;
+	pcm_ring.reset();
+	ring_cap = 0;
+}
+
+void AudioEngine::StreamState::close() {
+	active.store(false, std::memory_order_relaxed);
+	closed.store(true, std::memory_order_release);
+	std::lock_guard<std::mutex> lk(dec_mu);
+	close_locked();
+}
+
+size_t AudioEngine::StreamState::buffered_frames() const {
+	uint64_t r = read_pos.load(std::memory_order_relaxed);
+	uint64_t w = write_pos.load(std::memory_order_acquire);
+	return (w > r) ? static_cast<size_t>(w - r) : 0;
+}
+
+size_t AudioEngine::StreamState::decode_into_ring_locked(size_t max_frames, int16_t* tmp, size_t tmp_frames) {
+	if (!vorbis || !pcm_ring || ring_cap == 0 || closed.load(std::memory_order_relaxed)) return 0;
+
+	const size_t mask = ring_cap - 1;
+	uint64_t r = read_pos.load(std::memory_order_acquire);
+	uint64_t w = write_pos.load(std::memory_order_relaxed);
+	size_t used = (w >= r) ? static_cast<size_t>(w - r) : 0;
+	size_t free_frames = (used < ring_cap) ? (ring_cap - used) : 0;
+	size_t budget = std::min(free_frames, max_frames);
+	size_t produced = 0;
+
+	while (budget > 0 && !closed.load(std::memory_order_relaxed) && !eof.load(std::memory_order_relaxed)) {
+		size_t chunk = std::min(budget, tmp_frames);
+		int got = stb_vorbis_get_samples_short_interleaved(
+			vorbis, 2, tmp, static_cast<int>(chunk * 2));
+		if (got <= 0) {
+			if (loop.load(std::memory_order_relaxed)) {
+				stb_vorbis_seek_start(vorbis);
+				got = stb_vorbis_get_samples_short_interleaved(
+					vorbis, 2, tmp, static_cast<int>(chunk * 2));
+				if (got <= 0) {
+					eof.store(true, std::memory_order_release);
+					break;
+				}
+			} else {
+				eof.store(true, std::memory_order_release);
+				break;
+			}
+		}
+
+		size_t n = static_cast<size_t>(got);
+		size_t idx = static_cast<size_t>(w & mask);
+		size_t first = std::min(n, ring_cap - idx);
+		std::memcpy(pcm_ring.get() + idx * 2, tmp, first * 2 * sizeof(int16_t));
+		if (n > first) {
+			std::memcpy(pcm_ring.get(), tmp + first * 2, (n - first) * 2 * sizeof(int16_t));
+		}
+		w += n;
+		write_pos.store(w, std::memory_order_release);
+		produced += n;
+		budget -= n;
+	}
+	return produced;
+}
+
+int AudioEngine::StreamState::read_pcm(int16_t* dst, int want_frames, bool& out_eof) {
+	out_eof = false;
+	if (!pcm_ring || ring_cap == 0 || want_frames <= 0) return 0;
+
+	const size_t mask = ring_cap - 1;
+	uint64_t r = read_pos.load(std::memory_order_relaxed);
+	uint64_t w = write_pos.load(std::memory_order_acquire);
+	size_t avail = (w > r) ? static_cast<size_t>(w - r) : 0;
+	if (avail == 0) {
+		out_eof = eof.load(std::memory_order_acquire);
+		return 0;
+	}
+
+	size_t take = std::min<size_t>(avail, static_cast<size_t>(want_frames));
+	size_t idx = static_cast<size_t>(r & mask);
+	size_t first = std::min(take, ring_cap - idx);
+	std::memcpy(dst, pcm_ring.get() + idx * 2, first * 2 * sizeof(int16_t));
+	if (take > first) {
+		std::memcpy(dst + first * 2, pcm_ring.get(), (take - first) * 2 * sizeof(int16_t));
+	}
+	read_pos.store(r + take, std::memory_order_release);
+	return static_cast<int>(take);
+}
+
+// --- AudioEngine ---
 
 AudioEngine::~AudioEngine() {
 	shutdown();
@@ -50,17 +162,145 @@ bool AudioEngine::init(bool headless) {
 	scratch_.resize((max_frames * 4 + 16) * 2);
 	acc_.resize(max_frames * 2);
 
+	// Start dedicated background OGG -> PCM streamer thread so SDL's audio callback
+	// never performs disk I/O or Vorbis decoding for large BGM/BGS tracks.
+	stream_running_.store(true, std::memory_order_release);
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, kAudioStreamStackBytes);
+	if (pthread_create(&stream_thread_, &attr, &AudioEngine::stream_trampoline, this) == 0) {
+		stream_thread_started_ = true;
+	} else {
+		stream_running_.store(false, std::memory_order_release);
+		platform::log_error("AudioEngine: failed to start streamer thread");
+	}
+	pthread_attr_destroy(&attr);
+
 	SDL_PauseAudioDevice(dev_id_, 0);
-	platform::log_info("Audio initialized (%dHz %dch samples=%u streaming)",
+	platform::log_info("Audio initialized (%dHz %dch samples=%u async-streaming)",
 					   out_freq_, static_cast<int>(have.channels), static_cast<unsigned>(have.samples));
 	return true;
 }
 
-void AudioEngine::close_sound(Sound& s) {
+void* AudioEngine::stream_trampoline(void* arg) {
+	static_cast<AudioEngine*>(arg)->stream_loop();
+	return nullptr;
+}
+
+void AudioEngine::stream_loop() {
+	constexpr size_t kChunkFrames = 2048;
+	std::vector<int16_t> tmp(kChunkFrames * 2);
+	std::vector<std::shared_ptr<StreamState>> active_streams;
+
+	while (stream_running_.load(std::memory_order_acquire)) {
+		active_streams.clear();
+		{
+			std::lock_guard<std::mutex> lock(mu_);
+			for (const auto& kv : sounds_) {
+				if (kv.second && kv.second->is_streamed && kv.second->stream &&
+					kv.second->stream->active.load(std::memory_order_relaxed)) {
+					active_streams.push_back(kv.second->stream);
+				}
+			}
+		}
+
+		bool did_work = false;
+		for (auto& st : active_streams) {
+			if (!stream_running_.load(std::memory_order_relaxed)) break;
+			if (!st || st->closed.load(std::memory_order_acquire) ||
+				!st->active.load(std::memory_order_relaxed) ||
+				st->eof.load(std::memory_order_relaxed)) {
+				continue;
+			}
+			std::lock_guard<std::mutex> dec_lk(st->dec_mu);
+			if (st->closed.load(std::memory_order_relaxed) ||
+				!st->active.load(std::memory_order_relaxed) ||
+				st->eof.load(std::memory_order_relaxed)) {
+				continue;
+			}
+			size_t free_frames = (st->ring_cap > st->buffered_frames())
+				? (st->ring_cap - st->buffered_frames())
+				: 0;
+			if (free_frames >= 1024) {
+				// Refill up to 8192 frames (~185 ms) per pass so multiple streams stay balanced
+				size_t target = std::min<size_t>(free_frames, 8192);
+				if (st->decode_into_ring_locked(target, tmp.data(), kChunkFrames) > 0) {
+					did_work = true;
+				}
+			}
+		}
+		active_streams.clear();
+
+		if (!did_work && stream_running_.load(std::memory_order_acquire)) {
+			std::unique_lock<std::mutex> lk(stream_cv_mu_);
+			stream_cv_.wait_for(lk, std::chrono::milliseconds(15), [this]() {
+				return !stream_running_.load(std::memory_order_acquire);
+			});
+		}
+	}
+}
+
+void AudioEngine::close_sound(Sound& s, std::vector<std::shared_ptr<StreamState>>& deferred_close) {
 	if (s.vorbis) {
 		stb_vorbis_close(s.vorbis);
 		s.vorbis = nullptr;
 	}
+	if (s.stream) {
+		s.stream->active.store(false, std::memory_order_relaxed);
+		s.stream->closed.store(true, std::memory_order_release);
+		deferred_close.push_back(std::move(s.stream));
+	}
+}
+
+bool AudioEngine::open_stream_state(const platform::FileSlice& slice,
+                                    StreamState& st,
+                                    int& out_channels,
+                                    int& out_sample_rate,
+                                    int& out_err) {
+	out_channels = 2;
+	out_sample_rate = 44100;
+	out_err = 0;
+
+	if (slice.path.empty() || slice.size == 0) return false;
+	// stb_vorbis_open_file_section uses 32-bit long ftell/fseek on 32-bit Vita
+	if (slice.offset + slice.size > static_cast<uint64_t>(INT32_MAX)) return false;
+
+	FILE* f = std::fopen(slice.path.c_str(), "rb");
+	if (!f) return false;
+
+	auto buf = std::make_unique<char[]>(kAudioStreamBufBytes);
+	std::setvbuf(f, buf.get(), _IOFBF, kAudioStreamBufBytes);
+
+	if (std::fseek(f, static_cast<long>(slice.offset), SEEK_SET) != 0) {
+		std::fclose(f);
+		return false;
+	}
+
+	int err = 0;
+	stb_vorbis* v = stb_vorbis_open_file_section(
+		f, 0, &err, nullptr, static_cast<unsigned int>(slice.size));
+	if (!v) {
+		out_err = err;
+		std::fclose(f);
+		return false;
+	}
+
+	stb_vorbis_info info = stb_vorbis_get_info(v);
+	out_channels = info.channels > 0 ? info.channels : 2;
+	out_sample_rate = info.sample_rate > 0 ? static_cast<int>(info.sample_rate) : 44100;
+
+	st.pcm_ring = std::make_unique<int16_t[]>(kAudioStreamRingFrames * 2);
+	st.ring_cap = kAudioStreamRingFrames;
+	st.file = f;
+	st.io_buf = std::move(buf);
+	st.io_buf_size = kAudioStreamBufBytes;
+	st.vorbis = v;
+	st.write_pos.store(0, std::memory_order_relaxed);
+	st.read_pos.store(0, std::memory_order_relaxed);
+	st.active.store(false, std::memory_order_relaxed);
+	st.eof.store(false, std::memory_order_relaxed);
+	st.closed.store(false, std::memory_order_relaxed);
+	return true;
 }
 
 void AudioEngine::shutdown() {
@@ -68,21 +308,38 @@ void AudioEngine::shutdown() {
 		SDL_CloseAudioDevice(dev_id_);
 		dev_id_ = 0;
 	}
-	std::lock_guard<std::mutex> lock(mu_);
-	for (auto& kv : sounds_) {
-		if (kv.second) close_sound(*kv.second);
+	if (stream_thread_started_) {
+		stream_running_.store(false, std::memory_order_release);
+		stream_cv_.notify_all();
+		pthread_join(stream_thread_, nullptr);
+		stream_thread_started_ = false;
 	}
-	sounds_.clear();
-	se_cache_.clear();
-	se_cache_bytes_ = 0;
+	std::vector<std::shared_ptr<StreamState>> deferred_close;
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		for (auto& kv : sounds_) {
+			if (kv.second) close_sound(*kv.second, deferred_close);
+		}
+		sounds_.clear();
+		se_cache_.clear();
+		se_cache_bytes_ = 0;
+	}
+	for (auto& st : deferred_close) {
+		if (st) st->close();
+	}
 }
 
-void AudioEngine::evict_stopped_locked() {
+void AudioEngine::evict_stopped_locked(std::vector<std::shared_ptr<StreamState>>& deferred_close) {
 	size_t stopped_bytes = 0;
-	for (const auto& kv : sounds_) {
-		const auto& s = kv.second;
-		if (s && !s->playing && s->ogg_data) {
-			// Only count non-shared (large BGM/BGS) buffers toward stopped byte budget
+	for (auto& kv : sounds_) {
+		auto& s = kv.second;
+		if (!s || s->playing) continue;
+		// Reclaim FILE*, stb_vorbis, and PCM ring of any stopped streamed sound
+		// (e.g., a non-looping ME that finished naturally).
+		if (s->is_streamed && s->stream) {
+			close_sound(*s, deferred_close);
+		}
+		if (s->ogg_data) {
 			if (s->ogg_data.use_count() == 1) {
 				stopped_bytes += s->ogg_data->size();
 			}
@@ -104,7 +361,7 @@ void AudioEngine::evict_stopped_locked() {
 			size_t sz = victim->second->ogg_data->size();
 			stopped_bytes = (stopped_bytes >= sz) ? (stopped_bytes - sz) : 0;
 		}
-		close_sound(*victim->second);
+		close_sound(*victim->second, deferred_close);
 		sounds_.erase(victim);
 	}
 }
@@ -112,20 +369,60 @@ void AudioEngine::evict_stopped_locked() {
 int AudioEngine::load(const std::string& full_path) {
 	if (headless_) return next_id_++;
 
+	std::vector<std::shared_ptr<StreamState>> deferred_close;
 	try {
 		std::shared_ptr<const std::vector<uint8_t>> ogg_ptr;
 		{
 			std::lock_guard<std::mutex> lock(mu_);
-			// Evict stopped sounds BEFORE reading a potentially large BGM/ME into Newlib heap
-			evict_stopped_locked();
+			evict_stopped_locked(deferred_close);
 			auto it = se_cache_.find(full_path);
 			if (it != se_cache_.end()) {
 				it->second.last_used_seq = seq_++;
 				ogg_ptr = it->second.data;
 			}
 		}
+		for (auto& st : deferred_close) {
+			if (st) st->close();
+		}
+		deferred_close.clear();
 
 		if (!ogg_ptr) {
+			// Stream large OGGs (BGM/BGS/ME > 256 KB) via background PCM ring-buffer thread
+			// instead of holding 5-11 MB of compressed audio in Newlib heap.
+			platform::FileSlice slice;
+			if (stream_thread_started_ &&
+				platform::locate_file(full_path, slice) &&
+				slice.size > kSeCacheMaxFileBytes &&
+				slice.offset + slice.size <= static_cast<uint64_t>(INT32_MAX)) {
+				auto st = std::make_shared<StreamState>();
+				int ch = 2;
+				int sr = 44100;
+				int err = 0;
+				if (!open_stream_state(slice, *st, ch, sr, err)) {
+					platform::log_error("stb_vorbis_open_file_section failed (%d) for %s", err, full_path.c_str());
+					return 0;
+				}
+				auto s = std::make_unique<Sound>();
+				s->is_streamed = true;
+				s->stream_slice = std::move(slice);
+				s->stream = std::move(st);
+				s->channels = ch;
+				s->sample_rate = sr;
+
+				int id = 0;
+				{
+					std::lock_guard<std::mutex> lock(mu_);
+					s->last_used_seq = seq_++;
+					evict_stopped_locked(deferred_close);
+					id = next_id_++;
+					sounds_[id] = std::move(s);
+				}
+				for (auto& old_st : deferred_close) {
+					if (old_st) old_st->close();
+				}
+				return id;
+			}
+
 			auto bytes = std::make_shared<std::vector<uint8_t>>();
 			if (!platform::read_file_bytes(full_path, *bytes) || bytes->empty()) {
 				return 0;
@@ -152,7 +449,7 @@ int AudioEngine::load(const std::string& full_path) {
 			}
 		}
 
-		// Open stb_vorbis ONCE outside the audio mutex so loading an 8 MB BGM never stalls the audio callback
+		// Open stb_vorbis ONCE outside the audio mutex
 		int err = 0;
 		stb_vorbis* v = stb_vorbis_open_memory(
 			ogg_ptr->data(), static_cast<int>(ogg_ptr->size()), &err, nullptr);
@@ -168,11 +465,17 @@ int AudioEngine::load(const std::string& full_path) {
 		s->channels = info.channels > 0 ? info.channels : 2;
 		s->sample_rate = info.sample_rate > 0 ? static_cast<int>(info.sample_rate) : 44100;
 
-		std::lock_guard<std::mutex> lock(mu_);
-		s->last_used_seq = seq_++;
-		evict_stopped_locked();
-		int id = next_id_++;
-		sounds_[id] = std::move(s);
+		int id = 0;
+		{
+			std::lock_guard<std::mutex> lock(mu_);
+			s->last_used_seq = seq_++;
+			evict_stopped_locked(deferred_close);
+			id = next_id_++;
+			sounds_[id] = std::move(s);
+		}
+		for (auto& old_st : deferred_close) {
+			if (old_st) old_st->close();
+		}
 		return id;
 	} catch (const std::bad_alloc&) {
 		platform::log_error("AudioEngine::load: OOM loading %s", full_path.c_str());
@@ -182,43 +485,132 @@ int AudioEngine::load(const std::string& full_path) {
 
 void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, float offset_sec) {
 	if (headless_) return;
-	std::lock_guard<std::mutex> lock(mu_);
-	auto it = sounds_.find(id);
-	if (it == sounds_.end() || !it->second || !it->second->vorbis) return;
-	auto& s = *it->second;
-	s.loop = loop;
-	s.volume = std::max(0.0f, std::min(2.0f, volume));
-	s.pitch = std::max(0.25f, std::min(4.0f, pitch));
-	s.pan = std::max(-1.0f, std::min(1.0f, pan));
-	s.frac_pos = 0.0;
-	s.tail_frames = 0;
-	s.last_used_seq = seq_++;
-	if (offset_sec > 0.01f) {
-		unsigned int target = static_cast<unsigned int>(offset_sec * s.sample_rate);
-		stb_vorbis_seek(s.vorbis, target);
-		s.played_frames = target;
-	} else {
-		stb_vorbis_seek_start(s.vorbis);
-		s.played_frames = 0;
+
+	std::shared_ptr<StreamState> st;
+	platform::FileSlice slice;
+	bool is_streamed = false;
+	int sample_rate = 44100;
+
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		auto it = sounds_.find(id);
+		if (it == sounds_.end() || !it->second) return;
+		auto& s = *it->second;
+		is_streamed = s.is_streamed;
+		if (!is_streamed) {
+			if (!s.vorbis) return;
+			s.loop = loop;
+			s.volume = std::max(0.0f, std::min(2.0f, volume));
+			s.pitch = std::max(0.25f, std::min(4.0f, pitch));
+			s.pan = std::max(-1.0f, std::min(1.0f, pan));
+			s.frac_pos = 0.0;
+			s.tail_frames = 0;
+			s.last_used_seq = seq_++;
+			if (offset_sec > 0.01f) {
+				unsigned int target = static_cast<unsigned int>(offset_sec * s.sample_rate);
+				stb_vorbis_seek(s.vorbis, target);
+				s.played_frames = target;
+			} else {
+				stb_vorbis_seek_start(s.vorbis);
+				s.played_frames = 0;
+			}
+			s.playing = true;
+			return;
+		}
+		// Pause consumer while we seek & prefill outside mu_
+		s.playing = false;
+		st = s.stream;
+		slice = s.stream_slice;
+		sample_rate = s.sample_rate;
 	}
-	s.playing = true;
+
+	// Reopen stream outside mu_ if it was closed on stop()
+	if (!st || st->closed.load(std::memory_order_acquire) || !st->vorbis) {
+		auto fresh = std::make_shared<StreamState>();
+		int ch = 2;
+		int sr = 44100;
+		int err = 0;
+		if (!open_stream_state(slice, *fresh, ch, sr, err)) {
+			platform::log_error("AudioEngine::play reopen stream failed (%d)", err);
+			return;
+		}
+		st = std::move(fresh);
+		sample_rate = sr;
+	}
+
+	uint64_t start_frames = 0;
+	{
+		std::lock_guard<std::mutex> dec_lk(st->dec_mu);
+		if (!st->vorbis) return;
+		st->active.store(false, std::memory_order_relaxed);
+		st->closed.store(false, std::memory_order_relaxed);
+		st->loop.store(loop, std::memory_order_relaxed);
+		st->eof.store(false, std::memory_order_relaxed);
+		st->read_pos.store(0, std::memory_order_relaxed);
+		st->write_pos.store(0, std::memory_order_relaxed);
+		if (offset_sec > 0.01f) {
+			unsigned int target = static_cast<unsigned int>(offset_sec * sample_rate);
+			stb_vorbis_seek(st->vorbis, target);
+			start_frames = target;
+		} else {
+			stb_vorbis_seek_start(st->vorbis);
+			start_frames = 0;
+		}
+		// Pre-fill ~93 ms (4096 frames) synchronously so playback starts with zero initial silence
+		constexpr size_t kPrefillChunk = 2048;
+		int16_t prefill_tmp[kPrefillChunk * 2];
+		st->decode_into_ring_locked(4096, prefill_tmp, kPrefillChunk);
+		st->active.store(true, std::memory_order_release);
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		auto it = sounds_.find(id);
+		if (it == sounds_.end() || !it->second) {
+			st->close();
+			return;
+		}
+		auto& s = *it->second;
+		s.stream = st;
+		s.sample_rate = sample_rate;
+		s.loop = loop;
+		s.volume = std::max(0.0f, std::min(2.0f, volume));
+		s.pitch = std::max(0.25f, std::min(4.0f, pitch));
+		s.pan = std::max(-1.0f, std::min(1.0f, pan));
+		s.frac_pos = 0.0;
+		s.tail_frames = 0;
+		s.played_frames = start_frames;
+		s.last_used_seq = seq_++;
+		s.playing = true;
+	}
+	stream_cv_.notify_one();
 }
 
 void AudioEngine::stop(int id) {
 	if (headless_) return;
-	std::lock_guard<std::mutex> lock(mu_);
-	auto it = sounds_.find(id);
-	if (it != sounds_.end() && it->second) {
-		it->second->playing = false;
-		it->second->last_used_seq = seq_++;
+	std::vector<std::shared_ptr<StreamState>> deferred_close;
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		auto it = sounds_.find(id);
+		if (it != sounds_.end() && it->second) {
+			it->second->playing = false;
+			it->second->last_used_seq = seq_++;
+			if (it->second->is_streamed) {
+				// Immediately release FILE*, stb_vorbis decoder state, stdio buffer, and PCM ring.
+				// Keep the tiny Sound shell (stream_slice) so replay works if needed.
+				close_sound(*it->second, deferred_close);
+			}
 #ifdef PLATFORM_VITA
-		// Immediately reclaim stopped large BGM/BGS buffers (5-8.5 MB) before battle/map transitions
-		if (it->second->ogg_data && it->second->ogg_data.use_count() == 1 &&
-			it->second->ogg_data->size() > kSeCacheMaxFileBytes) {
-			close_sound(*it->second);
-			sounds_.erase(it);
-		}
+			if (it->second->ogg_data && it->second->ogg_data.use_count() == 1 &&
+				it->second->ogg_data->size() > kSeCacheMaxFileBytes) {
+				close_sound(*it->second, deferred_close);
+				sounds_.erase(it);
+			}
 #endif
+		}
+	}
+	for (auto& st : deferred_close) {
+		if (st) st->close();
 	}
 }
 
@@ -234,11 +626,17 @@ void AudioEngine::update(int id, float volume, float pitch, float pan) {
 
 void AudioEngine::unload(int id) {
 	if (headless_) return;
-	std::lock_guard<std::mutex> lock(mu_);
-	auto it = sounds_.find(id);
-	if (it != sounds_.end()) {
-		if (it->second) close_sound(*it->second);
-		sounds_.erase(it);
+	std::vector<std::shared_ptr<StreamState>> deferred_close;
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		auto it = sounds_.find(id);
+		if (it != sounds_.end()) {
+			if (it->second) close_sound(*it->second, deferred_close);
+			sounds_.erase(it);
+		}
+	}
+	for (auto& st : deferred_close) {
+		if (st) st->close();
 	}
 }
 
@@ -267,8 +665,13 @@ size_t AudioEngine::memory_bytes() const {
 		}
 	}
 	for (const auto& kv : sounds_) {
-		if (kv.second && kv.second->ogg_data && seen.insert(kv.second->ogg_data.get()).second) {
+		if (!kv.second) continue;
+		if (kv.second->ogg_data && seen.insert(kv.second->ogg_data.get()).second) {
 			total += kv.second->ogg_data->size();
+		}
+		if (kv.second->stream) {
+			total += kv.second->stream->io_buf_size;
+			total += kv.second->stream->ring_cap * 2 * sizeof(int16_t);
 		}
 	}
 	return total;
@@ -281,126 +684,150 @@ void AudioEngine::sdl_callback(void* userdata, uint8_t* stream, int len) {
 }
 
 void AudioEngine::mix(int16_t* out, int frames) {
-	std::lock_guard<std::mutex> lock(mu_);
-	if (static_cast<int>(acc_.size()) < frames * 2) {
-		acc_.resize(static_cast<size_t>(frames) * 2);
-	}
-	std::fill(acc_.begin(), acc_.begin() + frames * 2, 0.0f);
+	bool wake_streamer = false;
+	{
+		std::lock_guard<std::mutex> lock(mu_);
+		if (static_cast<int>(acc_.size()) < frames * 2) {
+			acc_.resize(static_cast<size_t>(frames) * 2);
+		}
+		std::fill(acc_.begin(), acc_.begin() + frames * 2, 0.0f);
 
-	for (auto& kv : sounds_) {
-		if (!kv.second) continue;
-		auto& s = *kv.second;
-		if (!s.playing || !s.vorbis) continue;
+		for (auto& kv : sounds_) {
+			if (!kv.second) continue;
+			auto& s = *kv.second;
+			if (!s.playing) continue;
+			if (s.is_streamed) {
+				if (!s.stream) continue;
+			} else {
+				if (!s.vorbis) continue;
+			}
 
-		double rate_ratio = (static_cast<double>(s.sample_rate) / static_cast<double>(out_freq_)) *
-							static_cast<double>(s.pitch);
-		if (rate_ratio < 0.1) rate_ratio = 0.1;
-		if (rate_ratio > 4.0) rate_ratio = 4.0;
+			double rate_ratio = (static_cast<double>(s.sample_rate) / static_cast<double>(out_freq_)) *
+								static_cast<double>(s.pitch);
+			if (rate_ratio < 0.1) rate_ratio = 0.1;
+			if (rate_ratio > 4.0) rate_ratio = 4.0;
 
-		float gain_l = s.volume * std::min(1.0f, 1.0f - s.pan) * (1.0f / 32768.0f);
-		float gain_r = s.volume * std::min(1.0f, 1.0f + s.pan) * (1.0f / 32768.0f);
+			float gain_l = s.volume * std::min(1.0f, 1.0f - s.pan) * (1.0f / 32768.0f);
+			float gain_r = s.volume * std::min(1.0f, 1.0f + s.pan) * (1.0f / 32768.0f);
 
-		auto decode_frames = [&](int16_t* dst, int want_frames) -> int {
-			int decoded_total = 0;
-			while (decoded_total < want_frames) {
-				int want = want_frames - decoded_total;
-				int got = stb_vorbis_get_samples_short_interleaved(
-					s.vorbis, 2, dst + decoded_total * 2, want * 2);
-				if (got <= 0) {
-					if (s.loop) {
-						stb_vorbis_seek_start(s.vorbis);
-						s.played_frames = 0;
-						got = stb_vorbis_get_samples_short_interleaved(
-							s.vorbis, 2, dst + decoded_total * 2, want * 2);
-						if (got <= 0) {
+			auto decode_frames = [&](int16_t* dst, int want_frames) -> int {
+				if (s.is_streamed) {
+					bool reached_eof = false;
+					int got = s.stream->read_pcm(dst, want_frames, reached_eof);
+					s.played_frames += static_cast<uint64_t>(got);
+					if (got == 0 && reached_eof) {
+						s.playing = false;
+						s.stream->active.store(false, std::memory_order_relaxed);
+					} else if (s.stream->buffered_frames() < (s.stream->ring_cap * 3) / 4) {
+						wake_streamer = true;
+					}
+					return got;
+				}
+				int decoded_total = 0;
+				while (decoded_total < want_frames) {
+					int want = want_frames - decoded_total;
+					int got = stb_vorbis_get_samples_short_interleaved(
+						s.vorbis, 2, dst + decoded_total * 2, want * 2);
+					if (got <= 0) {
+						if (s.loop) {
+							stb_vorbis_seek_start(s.vorbis);
+							s.played_frames = 0;
+							got = stb_vorbis_get_samples_short_interleaved(
+								s.vorbis, 2, dst + decoded_total * 2, want * 2);
+							if (got <= 0) {
+								s.playing = false;
+								break;
+							}
+						} else {
 							s.playing = false;
 							break;
 						}
-					} else {
-						s.playing = false;
-						break;
 					}
+					decoded_total += got;
+					s.played_frames += static_cast<uint64_t>(got);
 				}
-				decoded_total += got;
-				s.played_frames += static_cast<uint64_t>(got);
-			}
-			return decoded_total;
-		};
+				return decoded_total;
+			};
 
-		if (std::fabs(rate_ratio - 1.0) < 0.002) {
-			// Fast 1:1 path (normal 44.1 kHz BGM / SE with pitch = 1.0)
-			if (static_cast<int>(scratch_.size()) < frames * 2) {
-				scratch_.resize(static_cast<size_t>(frames) * 2);
-			}
-			int decoded_total = 0;
-			if (s.tail_frames > 0) {
-				int take = std::min(s.tail_frames, frames);
-				std::memcpy(scratch_.data(), s.tail, static_cast<size_t>(take) * 2 * sizeof(int16_t));
-				decoded_total = take;
-				int rem = s.tail_frames - take;
-				if (rem > 0) {
-					std::memmove(s.tail, s.tail + take * 2, static_cast<size_t>(rem) * 2 * sizeof(int16_t));
+			if (std::fabs(rate_ratio - 1.0) < 0.002) {
+				// Fast 1:1 path (normal 44.1 kHz BGM / SE with pitch = 1.0)
+				if (static_cast<int>(scratch_.size()) < frames * 2) {
+					scratch_.resize(static_cast<size_t>(frames) * 2);
 				}
-				s.tail_frames = rem;
-			}
-			if (decoded_total < frames) {
-				decoded_total += decode_frames(scratch_.data() + decoded_total * 2, frames - decoded_total);
-			}
-			for (int i = 0; i < decoded_total; ++i) {
-				acc_[i * 2 + 0] += static_cast<float>(scratch_[i * 2 + 0]) * gain_l;
-				acc_[i * 2 + 1] += static_cast<float>(scratch_[i * 2 + 1]) * gain_r;
-			}
-			s.frac_pos = 0.0;
-		} else {
-			// Sample-accurate linear-interpolated resampler for non-44.1 kHz OGGs and pitch != 1.0
-			double end_pos = s.frac_pos + static_cast<double>(frames) * rate_ratio;
-			int need_total = static_cast<int>(std::floor(end_pos)) + 2;
-			if (static_cast<int>(scratch_.size()) < need_total * 2) {
-				scratch_.resize(static_cast<size_t>(need_total) * 2);
-			}
-
-			int base_offset = s.tail_frames;
-			if (base_offset > 0) {
-				std::memcpy(scratch_.data(), s.tail, static_cast<size_t>(base_offset) * 2 * sizeof(int16_t));
-			}
-			int need_new = std::max(0, need_total - base_offset);
-			int decoded = (need_new > 0) ? decode_frames(scratch_.data() + base_offset * 2, need_new) : 0;
-			int avail = base_offset + decoded;
-			if (avail <= 0) {
-				s.tail_frames = 0;
-				continue;
-			}
-
-			double pos = s.frac_pos;
-			for (int i = 0; i < frames; ++i) {
-				int idx = static_cast<int>(pos);
-				if (idx >= avail) break;
-				int idx1 = (idx + 1 < avail) ? (idx + 1) : (avail - 1);
-				float frac = static_cast<float>(pos - static_cast<double>(idx));
-				float l = static_cast<float>(scratch_[idx * 2 + 0]) * (1.0f - frac) +
-						  static_cast<float>(scratch_[idx1 * 2 + 0]) * frac;
-				float r = static_cast<float>(scratch_[idx * 2 + 1]) * (1.0f - frac) +
-						  static_cast<float>(scratch_[idx1 * 2 + 1]) * frac;
-				acc_[i * 2 + 0] += l * gain_l;
-				acc_[i * 2 + 1] += r * gain_r;
-				pos += rate_ratio;
-			}
-
-			int consumed = static_cast<int>(std::floor(pos));
-			if (consumed >= avail) {
-				s.tail_frames = 0;
+				int decoded_total = 0;
+				if (s.tail_frames > 0) {
+					int take = std::min(s.tail_frames, frames);
+					std::memcpy(scratch_.data(), s.tail, static_cast<size_t>(take) * 2 * sizeof(int16_t));
+					decoded_total = take;
+					int rem = s.tail_frames - take;
+					if (rem > 0) {
+						std::memmove(s.tail, s.tail + take * 2, static_cast<size_t>(rem) * 2 * sizeof(int16_t));
+					}
+					s.tail_frames = rem;
+				}
+				if (decoded_total < frames) {
+					decoded_total += decode_frames(scratch_.data() + decoded_total * 2, frames - decoded_total);
+				}
+				for (int i = 0; i < decoded_total; ++i) {
+					acc_[i * 2 + 0] += static_cast<float>(scratch_[i * 2 + 0]) * gain_l;
+					acc_[i * 2 + 1] += static_cast<float>(scratch_[i * 2 + 1]) * gain_r;
+				}
 				s.frac_pos = 0.0;
 			} else {
-				int rem = std::min(avail - consumed, 4);
-				std::memcpy(s.tail, scratch_.data() + consumed * 2, static_cast<size_t>(rem) * 2 * sizeof(int16_t));
-				s.tail_frames = rem;
-				s.frac_pos = pos - static_cast<double>(consumed);
+				// Sample-accurate linear-interpolated resampler for non-44.1 kHz OGGs and pitch != 1.0
+				double end_pos = s.frac_pos + static_cast<double>(frames) * rate_ratio;
+				int need_total = static_cast<int>(std::floor(end_pos)) + 2;
+				if (static_cast<int>(scratch_.size()) < need_total * 2) {
+					scratch_.resize(static_cast<size_t>(need_total) * 2);
+				}
+
+				int base_offset = s.tail_frames;
+				if (base_offset > 0) {
+					std::memcpy(scratch_.data(), s.tail, static_cast<size_t>(base_offset) * 2 * sizeof(int16_t));
+				}
+				int need_new = std::max(0, need_total - base_offset);
+				int decoded = (need_new > 0) ? decode_frames(scratch_.data() + base_offset * 2, need_new) : 0;
+				int avail = base_offset + decoded;
+				if (avail <= 0) {
+					s.tail_frames = 0;
+					continue;
+				}
+
+				double pos = s.frac_pos;
+				for (int i = 0; i < frames; ++i) {
+					int idx = static_cast<int>(pos);
+					if (idx >= avail) break;
+					int idx1 = (idx + 1 < avail) ? (idx + 1) : (avail - 1);
+					float frac = static_cast<float>(pos - static_cast<double>(idx));
+					float l = static_cast<float>(scratch_[idx * 2 + 0]) * (1.0f - frac) +
+							  static_cast<float>(scratch_[idx1 * 2 + 0]) * frac;
+					float r = static_cast<float>(scratch_[idx * 2 + 1]) * (1.0f - frac) +
+							  static_cast<float>(scratch_[idx1 * 2 + 1]) * frac;
+					acc_[i * 2 + 0] += l * gain_l;
+					acc_[i * 2 + 1] += r * gain_r;
+					pos += rate_ratio;
+				}
+
+				int consumed = static_cast<int>(std::floor(pos));
+				if (consumed >= avail) {
+					s.tail_frames = 0;
+					s.frac_pos = 0.0;
+				} else {
+					int rem = std::min(avail - consumed, 4);
+					std::memcpy(s.tail, scratch_.data() + consumed * 2, static_cast<size_t>(rem) * 2 * sizeof(int16_t));
+					s.tail_frames = rem;
+					s.frac_pos = pos - static_cast<double>(consumed);
+				}
 			}
+		}
+
+		for (int i = 0; i < frames * 2; ++i) {
+			float v = std::max(-1.0f, std::min(1.0f, acc_[i]));
+			out[i] = static_cast<int16_t>(v * 32767.0f);
 		}
 	}
 
-	for (int i = 0; i < frames * 2; ++i) {
-		float v = std::max(-1.0f, std::min(1.0f, acc_[i]));
-		out[i] = static_cast<int16_t>(v * 32767.0f);
+	if (wake_streamer) {
+		stream_cv_.notify_one();
 	}
 }

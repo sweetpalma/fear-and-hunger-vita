@@ -79,7 +79,7 @@ flowchart TD
 - **[src/native/main.cpp](../src/native/main.cpp):**
   - **Responsibility:** Entry point, Vita stack/heap and isolated Hermes pool declarations (sized from [src/native/vita_config.h](../src/native/vita_config.h)), SDL2 window & input loop, deadline-based frame pacing (`MV.flags.frameCap` via `__native.setFrameCap`), and 60-frame `Heartbeat:` telemetry.
 - **[src/native/platform/platform.cpp](../src/native/platform/platform.cpp):**
-  - **Responsibility:** Cross-platform paths, Vita clock boost (`444 MHz`), debug logger, buffered streaming file writer (`open_write_stream` / `write_stream_chunk` / `close_write_stream`), and PAK single-file virtual archive loader (single-read TOC and zero-copy `read_file_text()` on Vita).
+  - **Responsibility:** Cross-platform paths, Vita clock boost (`444 MHz`), debug logger, buffered streaming file writer (`open_write_stream` / `write_stream_chunk` / `close_write_stream`), `locate_file()` (`FileSlice` resolver for streaming directly from `game.pak` or loose files), and PAK single-file virtual archive loader (single-read TOC and zero-copy `read_file_text()` on Vita).
 - **[src/native/hermes/runtime.cpp](../src/native/hermes/runtime.cpp):**
   - **Responsibility:** Static Hermes VM lifecycle (init/max Vita GC heap sized to `mv_config::kHermesHeapBytes`), AoT unit lookup and execution (`mv_find_aot_unit`), deferred script queue, frame tick, and async image completion flush with automatic CPU pixel eviction above `mv_config::kVitaMaxCanvasCpuBytes`.
 - **[src/native/hermes/bindings_*.cpp](../src/native/hermes/bindings_internal.h):**
@@ -100,7 +100,8 @@ flowchart TD
 - **[src/native/gfx/renderer.cpp](../src/native/gfx/renderer.cpp):**
   - **Responsibility:** Hardware-accelerated SDL OpenGLES renderer. Immediately drops CPU pixel buffers of file-backed images after GPU upload, enforces an LRU VRAM cache (`mv_config::kMaxVramBytes`) with OOM eviction retry, and provides a native GPU **TerraxLighting lightmap**.
 - **[src/native/audio/audio.cpp](../src/native/audio/audio.cpp):**
-  - **Responsibility:** Thread-safe 44.1 kHz stereo SDL audio mixer decoding with per-sound loop, volume, pitch, and pan.
+  - **Responsibility:** Thread-safe 44.1 kHz stereo SDL audio mixer with per-sound loop, volume, pitch (linear-interpolated resampler), and pan.
+  - **Two-tier OGG pipeline:** Small SEs (`<= 256 KB`) are cached in memory (`se_cache_`, LRU) and decoded with `stb_vorbis_open_memory` for zero-I/O replay. Large OGGs (BGM/BGS/ME `> 256 KB`) stream directly from `game.pak` / disk via `platform::locate_file()` + `stb_vorbis_open_file_section` (`32 KB` `setvbuf` buffer) on a **dedicated background streamer thread** (`kAudioStreamStackBytes = 256 KB`) that refills a lock-free SPSC PCM ring buffer (`32,768` stereo frames ≈ `128 KB` / `743 ms` per active stream). `AudioEngine::mix()` only copies pre-decoded `int16_t` samples from RAM (zero disk I/O or syscalls on the real-time audio callback), `stop()` immediately closes stopped streams outside `mu_`, and `play()` returns `bool` so JS transparently reloads any static SE evicted by `kMaxActiveSounds`.
 - **[src/shim/*.js](../src/shim):**
   - **Responsibility:** Modular JS shims bundled & compiled as (`mv_00_bootstrap.c`) - environment stubs, minimal DOM, graphical bindings, lazy loaders, deterministic scene teardown, plain JSON saves, and Vita runtime optimizations. 
   - **Structure:** Load order comes from [src/shim/manifest.json](../src/shim/manifest.json); modules register their patches with the `MV` registry in [src/shim/registry.js](../src/shim/registry.js), which applies them per phase (`rpgcore`, `onload`) with per-patch feature flags.
@@ -181,8 +182,10 @@ All C++ memory, cache, and threading budgets live in `namespace mv_config` insid
 | `kVitaMaxCanvasCpuBytes` | `24 MB` | — | Auto-unloads file-backed CPU pixel buffers in `flush_loaded_images()` above this cap |
 | `kMaxVramBytes` | `18 MB` | `64 MB` | LRU GPU texture cache cap in `Renderer` (leaves headroom for `vitaGL` + battle audio) |
 | `kImageLoaderThreads` / `kImageLoaderStackBytes` | `2` / `256 KB` | `2` / `256 KB` | Async `.mvtex`/`.png` decode worker pool |
-| `kSeCacheMaxTotalBytes` / `kSeCacheMaxEntries` | `2 MB` / `32` | `4 MB` / `48` | Small SE (`<= 256 KB`) OGG cache |
-| `kStoppedAudioMaxBytes` | `0 B` | `8 MB` | Reclaims stopped large BGM/BGS buffers immediately on Vita |
+| `kSeCacheMaxTotalBytes` / `kSeCacheMaxEntries` | `2 MB` / `32` | `4 MB` / `48` | Small SE (`<= 256 KB`) in-memory OGG cache |
+| `kAudioStreamBufBytes` | `32 KB` | `64 KB` | Per-stream `FILE*` stdio buffer for streamed BGM/BGS/ME (`> 256 KB`) via `stb_vorbis_open_file_section` |
+| `kAudioStreamRingFrames` / `kAudioStreamStackBytes` | `32768` / `256 KB` | `32768` / `256 KB` | Lock-free SPSC PCM ring buffer (~128 KB / ~743 ms) filled by dedicated background streamer thread |
+| `kStoppedAudioMaxBytes` | `0 B` | `8 MB` | Reclaims stopped large non-streamed audio buffers immediately on Vita |
 | `kAudioBufferSamples` | `2048` | `1024` | SDL audio callback frame size (~46.4 ms on Vita) |
 | `kGcJsHeapLimitMB` | `36 MB` | `36 MB` | Scene-change GC trigger on live JS heap (`__native.memoryConfig()`) |
 | `kGcCanvasMapLimitMB` / `kGcCanvasUiLimitMB` | `20` / `28 MB` | `20` / `28 MB` | Scene-change GC trigger on mutable Canvas2D MB (`map` vs `UI`) |

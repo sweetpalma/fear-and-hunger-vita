@@ -30,6 +30,7 @@ struct PakEntry {
 };
 
 static FILE* g_pak_file = nullptr;
+static std::string g_pak_path;
 #ifdef PLATFORM_VITA
 // Atomic because readers load it without holding g_pak_mu (see read_file_bytes).
 static std::atomic<SceUID> g_pak_fd{-1};
@@ -162,6 +163,7 @@ static bool mount_pak(const std::string& pak_path) {
 #else
 	g_pak_file = f;
 #endif
+	g_pak_path = pak_path;
 	g_pak_mounted = true;
 	double t_end = now_ms();
 	log_info("Mounted %s (%u files indexed, %u .mvtex) [BootProf: total=%.1fms toc_read=%.1fms(%uKB) toc_index=%.1fms]",
@@ -196,6 +198,7 @@ void shutdown() {
 		g_pak_file = nullptr;
 	}
 	g_pak_mounted = false;
+	g_pak_path.clear();
 	g_pak_index.clear();
 	if (g_log_file) {
 		std::fclose(g_log_file);
@@ -315,6 +318,29 @@ bool file_exists(const std::string& full_path) {
 	}
 	struct stat st {};
 	return stat(full_path.c_str(), &st) == 0;
+}
+
+bool locate_file(const std::string& full_path, FileSlice& out) {
+	if (g_pak_mounted) {
+		std::string key = to_pak_key(full_path);
+		if (!key.empty()) {
+			auto it = g_pak_index.find(key);
+			if (it != g_pak_index.end()) {
+				out.path = g_pak_path;
+				out.offset = it->second.offset;
+				out.size = it->second.size;
+				return true;
+			}
+		}
+	}
+	struct stat st {};
+	if (stat(full_path.c_str(), &st) == 0 && st.st_size >= 0) {
+		out.path = full_path;
+		out.offset = 0;
+		out.size = static_cast<uint64_t>(st.st_size);
+		return true;
+	}
+	return false;
 }
 
 bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {

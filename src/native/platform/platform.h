@@ -12,8 +12,15 @@ const std::string& game_dir();
 const std::string& save_dir();
 const std::string& shim_path();
 
+struct FileSlice {
+	std::string path;   // Real OS path (game.pak when mounted, or loose file path)
+	uint64_t offset = 0;
+	uint64_t size = 0;
+};
+
 std::string resolve_game_path(const std::string& rel_path);
 bool file_exists(const std::string& full_path);
+bool locate_file(const std::string& full_path, FileSlice& out);
 bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out);
 bool read_file_text(const std::string& full_path, std::string& out);
 bool write_file_bytes(const std::string& full_path, const uint8_t* data, size_t len);

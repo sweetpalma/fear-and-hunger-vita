@@ -106,10 +106,8 @@ What it does:
 
 ### Potential Further Optimizations
 
- - **Enable & Stream OGG Audio on Vita:**
-   - Streaming long BGM tracks directly from `stb_vorbis` in the audio callback will avoid decoding full tracks into RAM (saving 10–30 MB per BGM).
  - **Re-encode Large BGM OGGs:**
-   - Re-encoding large tracks to 96–128 kbps mono/stereo would cut game files size even further.
+   - Re-encoding large tracks to 96–128 kbps mono/stereo would cut `game.pak` size even further (runtime RAM is already ~0.5–1.3 MB via async PCM ring-buffer streaming in `src/native/audio/audio.cpp`).
  - **Boot Notetag Optimization (`MainLoop tick #0`):**
    - Profiling and caching Yanfly database notetag regex passes at `DataManager.loadDatabase()` could cut initial boot time further.
 
