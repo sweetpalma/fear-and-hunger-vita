@@ -199,6 +199,15 @@ void JsRuntime::flush_loaded_images() {
             cb.call(rt, jsi::Value(r.req_id), jsi::Value(0), jsi::Value(0), jsi::Value(0));
         }
     }
+
+#ifdef PLATFORM_VITA
+    // Keep file-backed CPU image buffers bounded in Newlib heap: any image not yet drawn
+    // (preloaded/reserved/culled) will reload transparently from game.pak on first draw.
+    constexpr size_t kMaxVitaCanvasCpuBytes = 24 * 1024 * 1024;
+    if (canvas_bytes() > kMaxVitaCanvasCpuBytes) {
+        unload_file_backed_cpu_pixels();
+    }
+#endif
 }
 
 void JsRuntime::tick_frame(double now_ms) {
@@ -287,4 +296,18 @@ size_t JsRuntime::canvas_bytes() const {
         }
     }
     return total;
+}
+
+size_t JsRuntime::unload_file_backed_cpu_pixels() {
+    size_t freed = 0;
+    for (auto& kv : canvases_) {
+        if (kv.second && kv.second->is_file_backed()) {
+            size_t sz = kv.second->byte_size();
+            if (sz > 0) {
+                kv.second->unload_cpu_pixels();
+                freed += sz;
+            }
+        }
+    }
+    return freed;
 }

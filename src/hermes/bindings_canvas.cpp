@@ -33,6 +33,11 @@ void install_canvas_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
         return obj;
     });
 
+    bind_fn(rt, native, "canvasUnloadCpu", 0, [self](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {
+        size_t freed = self->unload_file_backed_cpu_pixels();
+        return jsi::Value(static_cast<double>(freed) / (1024.0 * 1024.0));
+    });
+
     bind_fn(rt, native, "canvasCreateHandle", 1, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
         int id = count >= 1 ? to_i32(rt, args[0], 0) : 0;
         jsi::Object obj(rt);

@@ -110,11 +110,14 @@
                     var t1 = PROF ? __native.now() : 0;
                     this._scene = this._nextScene;
                     if (this._scene) {
+                        if (typeof __native.canvasUnloadCpu === 'function') {
+                            __native.canvasUnloadCpu();
+                        }
                         var needGc = false;
                         if (fromName !== 'none' && fromName !== 'Scene_Boot') {
                             var battleXfer = (fromName === 'Scene_Battle' || toName === 'Scene_Battle');
                             var mapXfer = (fromName === 'Scene_Map' && toName === 'Scene_Map');
-                            var canvasLimit = mapXfer ? 44 : 52;
+                            var canvasLimit = mapXfer ? 28 : 36;
                             if (battleXfer || __native.memUsageMB() > 36 || __native.canvasStats().mb > canvasLimit) {
                                 needGc = true;
                             }
