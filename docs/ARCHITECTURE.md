@@ -70,39 +70,39 @@ flowchart TD
 ## 3. Component Breakdown
 
 - **[src/vita_config.h](../src/vita_config.h):**
-  - **Responsibility:** Single source of truth (`namespace fh_config`) for all runtime memory, cache, and threading budgets across Vita and desktop builds (heaps, Hermes GC pool, VRAM cache, Canvas2D CPU cap, ImageLoader threads/stack, and Audio mixer limits).
+  - **Responsibility:** Single source of truth (`namespace mv_config`) for all runtime memory, cache, and threading budgets across Vita and desktop builds (heaps, Hermes GC pool, VRAM cache, Canvas2D CPU cap, ImageLoader threads/stack, and Audio mixer limits).
 - **[src/main.cpp](../src/main.cpp):**
-  - **Responsibility:** Entry point, Vita stack/heap and isolated Hermes pool declarations (sized from [src/vita_config.h](../src/vita_config.h)), SDL2 window & input loop, deadline-based frame pacing (`FH.flags.frameCap` via `__native.setFrameCap`), and 60-frame `Heartbeat:` telemetry.
+  - **Responsibility:** Entry point, Vita stack/heap and isolated Hermes pool declarations (sized from [src/vita_config.h](../src/vita_config.h)), SDL2 window & input loop, deadline-based frame pacing (`MV.flags.frameCap` via `__native.setFrameCap`), and 60-frame `Heartbeat:` telemetry.
 - **[src/platform.cpp](../src/platform.cpp):**
   - **Responsibility:** Cross-platform paths, Vita clock boost (`444 MHz`), debug logger, buffered streaming file writer (`open_write_stream` / `write_stream_chunk` / `close_write_stream`), and PAK single-file virtual archive loader (single-read TOC and zero-copy `read_file_text()` on Vita).
 - **[src/hermes/runtime.cpp](../src/hermes/runtime.cpp):**
-  - **Responsibility:** Static Hermes VM lifecycle (init/max Vita GC heap sized to `fh_config::kHermesHeapBytes`), AoT unit lookup and execution (`fh_find_aot_unit`), deferred script queue, frame tick, and async image completion flush with automatic CPU pixel eviction above `fh_config::kVitaMaxCanvasCpuBytes`.
+  - **Responsibility:** Static Hermes VM lifecycle (init/max Vita GC heap sized to `mv_config::kHermesHeapBytes`), AoT unit lookup and execution (`mv_find_aot_unit`), deferred script queue, frame tick, and async image completion flush with automatic CPU pixel eviction above `mv_config::kVitaMaxCanvasCpuBytes`.
 - **[src/hermes/bindings_*.cpp](../src/hermes/bindings_internal.h):**
   - **Responsibility:** Modular JSI host bindings split across `bindings_fs.cpp`, `bindings_canvas.cpp`, `bindings_render.cpp`, and `bindings_audio.cpp`.
 - **[src/image_loader.cpp](../src/image_loader.cpp):**
-  - **Responsibility:** Multi-threaded `pthread` worker pool (`fh_config::kImageLoaderThreads` threads, `fh_config::kImageLoaderStackBytes` stack each) that reads and decodes `.fhtex`/`.png` images on Vita's idle CPU cores without blocking the main thread.
+  - **Responsibility:** Multi-threaded `pthread` worker pool (`mv_config::kImageLoaderThreads` threads, `mv_config::kImageLoaderStackBytes` stack each) that reads and decodes `.mvtex`/`.png` images on Vita's idle CPU cores without blocking the main thread.
 - **[src/canvas2d.cpp](../src/canvas2d.cpp):**
-  - **Responsibility:** Lazy-allocated Canvas2D (0 bytes for empty/cleared mutable canvases), on-demand reloadable file-backed surfaces, zero-dependency **LZ4 `FHT2` (16-bit/half-res) & `FHTX` (32-bit)** decoder (`~30×` faster than `libpng`).
+  - **Responsibility:** Lazy-allocated Canvas2D (0 bytes for empty/cleared mutable canvases), on-demand reloadable file-backed surfaces, zero-dependency **LZ4 `MVT2` (16-bit/half-res) & `MVTX` (32-bit)** decoder (`~30×` faster than `libpng`).
 - **[src/tilemap_renderer.cpp](../src/tilemap_renderer.cpp):**
   - **Responsibility:** Batched GPU tilemap renderer drawing visible `18×14` lower/upper layers pass-by-pass, with animated autotiles (`A1`–`A4`) straight from GPU textures.
 - **[src/renderer.cpp](../src/renderer.cpp):**
-  - **Responsibility:** Hardware-accelerated SDL OpenGLES renderer. Immediately drops CPU pixel buffers of file-backed images after GPU upload, enforces an LRU VRAM cache (`fh_config::kMaxVramBytes`) with OOM eviction retry, and provides a native GPU **TerraxLighting lightmap**.
+  - **Responsibility:** Hardware-accelerated SDL OpenGLES renderer. Immediately drops CPU pixel buffers of file-backed images after GPU upload, enforces an LRU VRAM cache (`mv_config::kMaxVramBytes`) with OOM eviction retry, and provides a native GPU **TerraxLighting lightmap**.
 - **[src/audio.cpp](../src/audio.cpp):**
   - **Responsibility:** Thread-safe 44.1 kHz stereo SDL audio mixer decoding with per-sound loop, volume, pitch, and pan.
 - **[src/shim/*.js](../src/shim):**
-  - **Responsibility:** Modular JS shims bundled & compiled as (`fh_00_bootstrap.c`) - environment stubs, minimal DOM, graphical bindings, lazy loaders, deterministic scene teardown, plain JSON saves, and Vita runtime optimizations. 
-  - **Structure:** Load order comes from [src/shim/manifest.json](../src/shim/manifest.json); modules register their patches with the `FH` registry in [src/shim/registry.js](../src/shim/registry.js), which applies them per phase (`rpgcore`, `onload`) with per-patch feature flags.
+  - **Responsibility:** Modular JS shims bundled & compiled as (`mv_00_bootstrap.c`) - environment stubs, minimal DOM, graphical bindings, lazy loaders, deterministic scene teardown, plain JSON saves, and Vita runtime optimizations. 
+  - **Structure:** Load order comes from [src/shim/manifest.json](../src/shim/manifest.json); modules register their patches with the `MV` registry in [src/shim/registry.js](../src/shim/registry.js), which applies them per phase (`rpgcore`, `onload`) with per-patch feature flags.
   - **More**: See [docs/SHIMS.md](SHIMS.md) for the full reference.
 
 ## 4. Archive Formats
 
-### Single-File Archive (`FHPAK001`)
+### Single-File Archive (`MVPAK001`)
 
 Transferring thousands of individual files to a PS Vita over USB is very slow due to FAT32 per-file overhead. All prepared assets are packed into a single archive `game.pak`:
 
 ```text
 Offset 0x00 (24-byte Header):
-  [0..7]   char[8]   "FHPAK001"
+  [0..7]   char[8]   "MVPAK001"
   [8..11]  uint32_t  entry_count (little-endian)
   [12..15] uint32_t  reserved (0)
   [16..23] uint64_t  toc_offset
@@ -121,15 +121,15 @@ Offset toc_offset (Table of Contents):
 - At startup, `platform::init()` reads the entire TOC in **one** `fread()` syscall and indexes it into an in-memory `std::unordered_map<std::string, PakEntry>`.
 - Every read (`eval_file`, `XMLHttpRequest`, `ImageLoader`, `stb_vorbis`, `stb_truetype`) resolves transparently against `game.pak` via a mutex-guarded `fseeko`/`fread`, falling back to loose files on disk (used for `save/`).
 
-### Pre-Decoded LZ4 Textures (`FHT2` & `FHTX` / `.fhtex`)
+### Pre-Decoded LZ4 Textures (`MVT2` & `MVTX` / `.mvtex`)
 
-Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CPUб, making it extremely slow. Script `tools/bundle.py` pre-decodes existing PNG files into LZ4 `.fhtex` files:
+Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CPUб, making it extremely slow. Script `tools/bundle.py` pre-decodes existing PNG files into LZ4 `.mvtex` files:
 
-- **`FHT2` (2058 textures — non-`system` folders):** 16-bit `RGB565` (opaque) or `RGBA4444` (transparent), cutting RAM & VRAM usage by **2×**, plus automatic **half-resolution (`0x100`)** downscaling on giant `> 1024 px` sheets (269 textures, **8×** smaller than 32-bit full-res):
+- **`MVT2` (2058 textures — non-`system` folders):** 16-bit `RGB565` (opaque) or `RGBA4444` (transparent), cutting RAM & VRAM usage by **2×**, plus automatic **half-resolution (`0x100`)** downscaling on giant `> 1024 px` sheets (269 textures, **8×** smaller than 32-bit full-res):
 
   ```text
   Offset 0x00 (20-byte Header, little-endian <4sIIII):
-    [0..3]   char[4]   "FHT2"
+    [0..3]   char[4]   "MVT2"
     [4..7]   uint32_t  phys_width       (actual stored texture width)
     [8..11]  uint32_t  phys_height      (actual stored texture height)
     [12..15] uint32_t  flags            (low byte: 1=RGB565, 2=RGBA4444; bit 0x100: half_res -> logical = 2x physical)
@@ -139,11 +139,11 @@ Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CP
     Standard LZ4 raw block payload (decompresses to phys_width * phys_height * 2 bytes)
   ```
 
-- **`FHTX` (16 textures — `img/system/`):** 32-bit `RGBA8888` to preserve crisp UI gradients:
+- **`MVTX` (16 textures — `img/system/`):** 32-bit `RGBA8888` to preserve crisp UI gradients:
 
   ```text
   Offset 0x00 (16-byte Header, little-endian <4sIII):
-    [0..3]   char[4]   "FHTX"
+    [0..3]   char[4]   "MVTX"
     [4..7]   uint32_t  width
     [8..11]  uint32_t  height
     [12..15] uint32_t  compressed_size
@@ -153,22 +153,22 @@ Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CP
   ```
 
 - Decompresses at ~200–350 MB/s on Vita ARM (**~5–10 ms** per tileset vs ~400 ms for PNG).
-- `Canvas2D::load_from_image_file()` checks for a sibling `.fhtex` first and transparently falls back to `.png` if absent.
+- `Canvas2D::load_from_image_file()` checks for a sibling `.mvtex` first and transparently falls back to `.png` if absent.
 
 ## 5. Vita Performance Optimizations
 
 ### Runtime Configuration
 
-All C++ memory, cache, and threading budgets live in `namespace fh_config` inside [src/vita_config.h](../src/vita_config.h) so the PS Vita's ~256 MB user RAM budget can be tuned in one place:
+All C++ memory, cache, and threading budgets live in `namespace mv_config` inside [src/vita_config.h](../src/vita_config.h) so the PS Vita's ~256 MB user RAM budget can be tuned in one place:
 
-| Constant (`fh_config::*`) | Vita Value | Desktop Value | Purpose |
+| Constant (`mv_config::*`) | Vita Value | Desktop Value | Purpose |
 | :--- | :---: | :---: | :--- |
 | `kVitaNewlibHeapBytes` | `104 MB` | — | `_newlib_heap_size_user` for C++ runtime, Canvas2D, audio, PAK |
 | `kVitaMainThreadStackBytes` | `4 MB` | — | `sceUserMainThreadStackSize` |
 | `kHermesHeapBytes` (`16 × 4 MB`) | `64 MB` | — | Dedicated `HermesHeap` memblock (`68 MB` with 4 MB alignment slack); `init == max` |
 | `kVitaMaxCanvasCpuBytes` | `24 MB` | — | Auto-unloads file-backed CPU pixel buffers in `flush_loaded_images()` above this cap |
 | `kMaxVramBytes` | `18 MB` | `64 MB` | LRU GPU texture cache cap in `Renderer` (leaves headroom for `vitaGL` + battle audio) |
-| `kImageLoaderThreads` / `kImageLoaderStackBytes` | `2` / `256 KB` | `2` / `256 KB` | Async `.fhtex`/`.png` decode worker pool |
+| `kImageLoaderThreads` / `kImageLoaderStackBytes` | `2` / `256 KB` | `2` / `256 KB` | Async `.mvtex`/`.png` decode worker pool |
 | `kSeCacheMaxTotalBytes` / `kSeCacheMaxEntries` | `2 MB` / `32` | `4 MB` / `48` | Small SE (`<= 256 KB`) OGG cache |
 | `kStoppedAudioMaxBytes` | `0 B` | `8 MB` | Reclaims stopped large BGM/BGS buffers immediately on Vita |
 | `kAudioBufferSamples` | `2048` | `1024` | SDL audio callback frame size (~46.4 ms on Vita) |
@@ -181,7 +181,7 @@ All C++ memory, cache, and threading budgets live in `namespace fh_config` insid
 
  - **Isolated Heap Partitioning:** `Newlib` (`104 MB`) and the dedicated `HermesHeap` memblock (`64 MB` usable / `68 MB` reserved) are separated via `--wrap=memalign`/`--wrap=free`, preventing `Canvas2D` allocations from fragmenting 4 MB-aligned HadesGC segments.
  - **Zero-Byte Lazy Canvas Allocation:** Newly created, resized, or fully cleared (`clearRect(0, 0, w, h)`) mutable canvases allocate **0 bytes** of CPU RAM and release any GPU texture until the first actual drawing call.
- - **Zero Texture Duplication:** Once `Renderer::sync_texture()` uploads a file-backed `.fhtex`/`.png` canvas to Vita VRAM, `Canvas2D::unload_cpu_pixels()` immediately frees its CPU pixel buffer. Unrendered file-backed images are also unloaded automatically above `kVitaMaxCanvasCpuBytes` (`24 MB`) and on scene transitions (`__native.canvasUnloadCpu()`). If evicted from the `18 MB` LRU VRAM cache or read by software `drawImage`/`getImageData`, `Canvas2D::ensure_pixels_loaded()` reloads transparently from `game.pak`.
+ - **Zero Texture Duplication:** Once `Renderer::sync_texture()` uploads a file-backed `.mvtex`/`.png` canvas to Vita VRAM, `Canvas2D::unload_cpu_pixels()` immediately frees its CPU pixel buffer. Unrendered file-backed images are also unloaded automatically above `kVitaMaxCanvasCpuBytes` (`24 MB`) and on scene transitions (`__native.canvasUnloadCpu()`). If evicted from the `18 MB` LRU VRAM cache or read by software `drawImage`/`getImageData`, `Canvas2D::ensure_pixels_loaded()` reloads transparently from `game.pak`.
  - **Smart Memory Management:** Before creating the next scene, destroys outgoing `Window` mutable bitmaps (`_windowBackSprite`, `_windowFrameSprite`, `_contents`), unloads unused file-backed CPU pixels, trims `ImageCache` LRU (keeping `img/system/` and the 8 most recent tilesets), and runs `__native.gc()` on battle/title transitions or when `memUsageMB > 36` or `canvasMB > 20 (map) / 28 (UI)`.
  - **Lazy Loading:** [Bundle script](../tools/bundle.py) splits `Troops.json` (221 files), `CommonEvents.json` (316 files), and heavy `MapXXX.json` event command lists (**6,125** files under `data/map_scripts/`). [Data/save module](../src/shim/data_save.js) then serves them on-demand via bounded caches (4 maps, byte-budgeted map scripts & common events, 8 troops) and clears cached maps + collects garbage before loading a save.
  - **Chunked Plain-JSON Saves:** Patched `StorageManager` / `DataManager.saveGameWithoutRescue` streams plain UTF-8 JSON directly to disk in 32 KB chunks (`JsonEx.stringifyToFile` via `__native.writeOpen`/`writeChunk`/`writeClose`), avoiding both `LZString.compressToBase64()`'s HiddenClass exhaustion and Hermes's `JSON.stringify` `SmallVector<char16_t>` 4 MB realloc OOM.

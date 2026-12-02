@@ -2,7 +2,7 @@
     // mv_core.js - RPG Maker MV core hooks (Graphics, WebAudio)
     // ===================================================================
 
-    FH.patch({
+    MV.patch({
         id: 'mv.rpg-core',
         phase: 'rpgcore',
         kind: 'transparent',
@@ -120,7 +120,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'mv.graphics-late',
         phase: 'onload',
         kind: 'transparent',

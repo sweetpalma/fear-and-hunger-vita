@@ -455,8 +455,8 @@ bool lz4_decompress_block(const uint8_t* src, size_t src_size, uint8_t* dst, siz
     return op == dst_size;
 }
 
-bool decode_fhtex(const uint8_t* data, size_t size, int& out_w, int& out_h, std::vector<uint8_t>& out_rgba) {
-    if (size < 16 || std::memcmp(data, "FHTX", 4) != 0) return false;
+bool decode_mvtex(const uint8_t* data, size_t size, int& out_w, int& out_h, std::vector<uint8_t>& out_rgba) {
+    if (size < 16 || std::memcmp(data, "MVTX", 4) != 0) return false;
     uint32_t w = 0, h = 0, comp_size = 0;
     std::memcpy(&w, data + 4, 4);
     std::memcpy(&h, data + 8, 4);
@@ -474,14 +474,14 @@ bool decode_fhtex(const uint8_t* data, size_t size, int& out_w, int& out_h, std:
     return true;
 }
 
-// FHT2: 20-byte header <4sIIII (magic, phys_w, phys_h, flags, comp_size)
+// MVT2: 20-byte header <4sIIII (magic, phys_w, phys_h, flags, comp_size)
 // flags: low byte 1=RGB565, 2=RGBA4444; bit 0x100 = half_res (logical = 2x physical)
-bool decode_fhtex2(const uint8_t* data, size_t size,
+bool decode_mvtex2(const uint8_t* data, size_t size,
                    int& out_log_w, int& out_log_h,
                    int& out_phys_w, int& out_phys_h,
                    PixelFormat& out_fmt, bool& out_half_res,
                    std::vector<uint8_t>& out_pixels) {
-    if (size < 20 || std::memcmp(data, "FHT2", 4) != 0) return false;
+    if (size < 20 || std::memcmp(data, "MVT2", 4) != 0) return false;
     uint32_t phys_w = 0, phys_h = 0, flags = 0, comp_size = 0;
     std::memcpy(&phys_w, data + 4, 4);
     std::memcpy(&phys_h, data + 8, 4);
@@ -530,16 +530,16 @@ bool Canvas2D::ensure_pixels_loaded() const {
 
     const std::string& full_path = source_path_;
     std::vector<uint8_t> bytes;
-    // Fast path: try pre-decoded LZ4 .fhtex texture first (~30x faster than libpng on Vita)
+    // Fast path: try pre-decoded LZ4 .mvtex texture first (~30x faster than libpng on Vita)
     if (full_path.size() > 4 &&
         (full_path.compare(full_path.size() - 4, 4, ".png") == 0 ||
          full_path.compare(full_path.size() - 4, 4, ".PNG") == 0)) {
-        std::string fhtex_path = full_path.substr(0, full_path.size() - 4) + ".fhtex";
-        if (platform::read_file_bytes(fhtex_path, bytes)) {
+        std::string mvtex_path = full_path.substr(0, full_path.size() - 4) + ".mvtex";
+        if (platform::read_file_bytes(mvtex_path, bytes)) {
             int lw = 0, lh = 0, pw = 0, ph = 0;
             PixelFormat fmt = PixelFormat::RGBA8888;
             bool hres = false;
-            if (decode_fhtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_)) {
+            if (decode_mvtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_)) {
                 const_cast<Canvas2D*>(this)->width_ = lw;
                 const_cast<Canvas2D*>(this)->height_ = lh;
                 phys_width_ = pw;
@@ -549,7 +549,7 @@ bool Canvas2D::ensure_pixels_loaded() const {
                 return true;
             }
             int fw = 0, fh = 0;
-            if (decode_fhtex(bytes.data(), bytes.size(), fw, fh, pixels_)) {
+            if (decode_mvtex(bytes.data(), bytes.size(), fw, fh, pixels_)) {
                 const_cast<Canvas2D*>(this)->width_ = fw;
                 const_cast<Canvas2D*>(this)->height_ = fh;
                 phys_width_ = fw;
@@ -565,12 +565,12 @@ bool Canvas2D::ensure_pixels_loaded() const {
     if (!platform::read_file_bytes(full_path, bytes)) {
         return false;
     }
-    // Also handle .fhtex directly if requested
+    // Also handle .mvtex directly if requested
     if (bytes.size() >= 16) {
         int lw = 0, lh = 0, pw = 0, ph = 0;
         PixelFormat fmt = PixelFormat::RGBA8888;
         bool hres = false;
-        if (decode_fhtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_)) {
+        if (decode_mvtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_)) {
             const_cast<Canvas2D*>(this)->width_ = lw;
             const_cast<Canvas2D*>(this)->height_ = lh;
             phys_width_ = pw;
@@ -580,7 +580,7 @@ bool Canvas2D::ensure_pixels_loaded() const {
             return true;
         }
         int fw = 0, fh = 0;
-        if (decode_fhtex(bytes.data(), bytes.size(), fw, fh, pixels_)) {
+        if (decode_mvtex(bytes.data(), bytes.size(), fw, fh, pixels_)) {
             const_cast<Canvas2D*>(this)->width_ = fw;
             const_cast<Canvas2D*>(this)->height_ = fh;
             phys_width_ = fw;

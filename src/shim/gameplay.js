@@ -2,7 +2,7 @@
     // gameplay.js - map refresh, event updates, pathfinding, timing
     // ===================================================================
 
-    FH.patch({
+    MV.patch({
         id: 'gameplay.map-refresh',
         phase: 'onload',
         flag: 'incrementalRefresh',
@@ -139,7 +139,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'gameplay.speed-scale',
         phase: 'onload',
         requires: ['SceneManager'],
@@ -159,11 +159,11 @@
             }
             // 1 logic step per rendered frame + smooth real-time movement speed compensation + profiler.
             // The update/render split has to be timed inline (a wrapper only sees the
-            // whole call), so it is gated on FH.flags.profile. t0 is always needed:
+            // whole call), so it is gated on MV.flags.profile. t0 is always needed:
             // the speed scale is derived from it.
             var _perfFrames = 0, _perfUpdMs = 0, _perfRenMs = 0, _perfUpdMax = 0;
             var _lastFrameMs = __native.now();
-            var PROF = !!FH.flags.profile;
+            var PROF = !!MV.flags.profile;
             // GC attribution. collections/60f alone does not say what GC costs, and a mean
             // update time alone cannot tell a flat per-write tax (write barriers) from
             // periodic pauses. The pair does: pauses show up as updMax >> update.
@@ -238,7 +238,7 @@
             }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'gameplay.ui-speed-scale',
         phase: 'onload',
         requires: ['Window', 'Window_Base'],
@@ -267,7 +267,7 @@
         // either way, 133 ms at 60 FPS and 267 ms at 30.
         //
         // Keyed off the same smoothed delta movement uses (_vitaSpeedScale) rather than off
-        // FH.flags.frameCap, for two reasons: a map running *below* its cap gets sped up by
+        // MV.flags.frameCap, for two reasons: a map running *below* its cap gets sped up by
         // what it actually lost rather than by what it was supposed to hit, and with
         // frameCap = 0 the scale settles at 1.0 so every call below is a no-op -- the patch
         // costs nothing when frames are already on time, and still compensates a heavy map
@@ -330,7 +330,7 @@
             global.Window_Message.prototype.updateMessage = function() {
                 var first = _origUpdateMessage.call(this);
                 if (!first) return first;
-                var credit = (this._fhCharCredit || 0) + _scale() - 1;
+                var credit = (this._mvCharCredit || 0) + _scale() - 1;
                 while (credit >= 1) {
                     credit -= 1;
                     // Same stop conditions the original uses for its own fast-forward loop.
@@ -340,7 +340,7 @@
                     }
                     if (!_origUpdateMessage.call(this)) break;
                 }
-                this._fhCharCredit = credit;
+                this._mvCharCredit = credit;
                 return first;
             };
 
@@ -454,7 +454,7 @@
             var _origUpdateEffect = global.Sprite_Enemy.prototype.updateEffect;
             global.Sprite_Enemy.prototype.updateEffect = function() {
                 _origUpdateEffect.call(this);
-                var credit = (this._fhEffectCredit || 0) + _scale() - 1;
+                var credit = (this._mvEffectCredit || 0) + _scale() - 1;
                 while (credit >= 1) {
                     credit -= 1;
                     if (!(this._effectDuration > 0)) {
@@ -463,7 +463,7 @@
                     }
                     _origUpdateEffect.call(this);
                 }
-                this._fhEffectCredit = credit;
+                this._mvEffectCredit = credit;
             };
         }
 
@@ -487,7 +487,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'gameplay.interpreter-dispatch',
         phase: 'onload',
         flag: 'fastInterpreter',
@@ -536,7 +536,7 @@
         };
     });
 
-    FH.patch({
+    MV.patch({
         id: 'gameplay.character-move',
         phase: 'onload',
         kind: 'transparent',
@@ -565,7 +565,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'gameplay.event-chase',
         phase: 'onload',
         flag: 'throttleEvents',
@@ -596,7 +596,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'gameplay.events',
         phase: 'onload',
         flag: 'throttleEvents',
@@ -684,9 +684,9 @@
                 global.Game_Map.prototype.isAnyEventStartingQuick = global.Game_Map.prototype.isAnyEventStarting;
             }
             // Deep-profiler hooks (see "EvProf"/"MapProf" logs). Set to false to remove the per-event timing cost.
-            var _DEEP_PROF = !!FH.flags.deepEventProfile;
+            var _DEEP_PROF = !!MV.flags.deepEventProfile;
             var _evCost = {}, _evCalls = {}, _evTrig = {}, _ceCost = {}, _evTotalCalls = 0;
-            global.__fhEvProf = { cost: _evCost, calls: _evCalls, trig: _evTrig, ceCost: _ceCost };
+            global.__mvEvProf = { cost: _evCost, calls: _evCalls, trig: _evTrig, ceCost: _ceCost };
             function _updEv(ev) {
                 if (!_DEEP_PROF) { ev.update(); return; }
                 var t = __native.now();
@@ -759,14 +759,14 @@
             }
 
             // Common events that bypass the budget and run to completion every frame, from
-            // FH.flags.uncappedCommonEvents. Entries may be ids or names, e.g. [88] or ['DASH'].
+            // MV.flags.uncappedCommonEvents. Entries may be ids or names, e.g. [88] or ['DASH'].
             // Cached by array identity and length, so replacing (or push/pop-ing) the array at
             // runtime is picked up on the next frame.
             var _uncapSrc = null, _uncapLen = -1, _uncapMap = null;
             var _ceNames = null, _ceNamesSrc = null;
 
             function _uncapped() {
-                var arr = FH.flags.uncappedCommonEvents;
+                var arr = MV.flags.uncappedCommonEvents;
                 var len = arr ? arr.length : 0;
                 if (global.$dataCommonEvents !== _ceNamesSrc) {
                     // Database (re)loaded: drop the cached name lookup and the resolved ids.
@@ -793,7 +793,7 @@
                     }
                     var id = _ceNames[v];
                     if (id !== undefined) m[id] = true;
-                    else console.warn('FH: uncappedCommonEvents: no common event named ' + v);
+                    else console.warn('MV: uncappedCommonEvents: no common event named ' + v);
                 }
                 _uncapSrc = arr;
                 _uncapLen = len;
@@ -827,7 +827,7 @@
                 // Does not extend an already-running boost: one change gives exactly one
                 // window, so a burst of writes during a cutscene cannot stack indefinitely.
                 if (_boostFrames > 0) return;
-                _boostFrames = +FH.flags.commonEventBoostFrames || 0;
+                _boostFrames = +MV.flags.commonEventBoostFrames || 0;
             }
 
             function _hookStateWrite(proto, name) {
@@ -869,7 +869,7 @@
 
             // Duty cycle, so a pathological trigger is visible in the next log instead of
             // silently costing frame time. Reported by debug.js as ceBoost=NN%.
-            global.__fhCeBoostDuty = function() {
+            global.__mvCeBoostDuty = function() {
                 var pct = _boostTotalFrames > 0 ? (100 * _boostOnFrames / _boostTotalFrames) : 0;
                 _boostOnFrames = 0;
                 _boostTotalFrames = 0;
@@ -879,14 +879,14 @@
             // Same idea for the message cap below: reported as ceMsg=NN% so it is visible
             // how much of a 60-frame window actually ran at the reduced budget.
             var _msgOnFrames = 0, _msgTotalFrames = 0;
-            global.__fhCeMsgDuty = function() {
+            global.__mvCeMsgDuty = function() {
                 var pct = _msgTotalFrames > 0 ? (100 * _msgOnFrames / _msgTotalFrames) : 0;
                 _msgOnFrames = 0;
                 _msgTotalFrames = 0;
                 return pct;
             };
 
-            var _capCe = !!FH.flags.capCommonEvents;
+            var _capCe = !!MV.flags.capCommonEvents;
             function _updateCommonEvents(ces) {
                 var nCe = ces.length;
                 if (nCe === 0) return;
@@ -904,12 +904,12 @@
                 for (var d = 0; d < nCe; d++) {
                     if (uncap[ces[d]._commonEventId]) _updCe(ces[d]);
                 }
-                var ms = +FH.flags.commonEventBudgetMs;
+                var ms = +MV.flags.commonEventBudgetMs;
                 _boostTotalFrames++;
                 if (_boostFrames > 0) {
                     _boostFrames--;
                     _boostOnFrames++;
-                    var boost = +FH.flags.commonEventBoostMs;
+                    var boost = +MV.flags.commonEventBoostMs;
                     if (boost > ms) ms = boost;
                 }
                 // While a message, choice or number input is on screen the player cannot
@@ -930,7 +930,7 @@
                 // updateWaitMode('message') and needs no CPU to keep waiting; the window
                 // advances the text, not the interpreter, so this cannot deadlock.
                 _msgTotalFrames++;
-                var msgCap = +FH.flags.commonEventMessageMs;
+                var msgCap = +MV.flags.commonEventMessageMs;
                 if (msgCap >= 0 && global.$gameMessage && global.$gameMessage.isBusy()) {
                     _msgOnFrames++;
                     if (ms > msgCap) ms = msgCap;
@@ -980,13 +980,13 @@
                     }
                 }
             }
-            global.__fhEvProfTotalCalls = function() { var n = _evTotalCalls; _evTotalCalls = 0; return n; };
+            global.__mvEvProfTotalCalls = function() { var n = _evTotalCalls; _evTotalCalls = 0; return n; };
             // --- Per-event classification (avoids re-deriving it every frame) ---
             // The loop below used to read ~12 properties per event per frame just to decide what
             // to skip, which is why frame time scaled with map size rather than with the amount
             // of work actually done (24 of 328 events update per frame on Map001, but all 328
             // were inspected). The static part of that decision only changes when a page changes,
-            // so it is cached on the event as _fhCls and the cheap frame-stagger test runs first.
+            // so it is cached on the event as _mvCls and the cheap frame-stagger test runs first.
             //
             // Rates are unchanged: an event updates on exactly the same frames as before.
             var CLS_INERT = 0;      // stationary, non-parallel, non-autorun
@@ -1176,7 +1176,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'gameplay.pathfinding',
         phase: 'onload',
         flag: 'fastPathfinding',
@@ -1272,7 +1272,7 @@
             }
 
             // Called by the hooks below after an event's tile or through flag changed.
-            global.__fhOccMoved = function(ev, ox, oy, oThrough) {
+            global.__mvOccMoved = function(ev, ox, oy, oThrough) {
                 if (_occ === null || ev._eventId === undefined) return;
                 var nThrough = !!ev._through;
                 if (!oThrough) _occDrop(ev, ox, oy);
@@ -1296,7 +1296,7 @@
                     var ox = this._x, oy = this._y, ot = !!this._through;
                     var r = orig.apply(this, arguments);
                     if (this._x !== ox || this._y !== oy || !!this._through !== ot) {
-                        global.__fhOccMoved(this, ox, oy, ot);
+                        global.__mvOccMoved(this, ox, oy, ot);
                     }
                     return r;
                 };
@@ -1310,8 +1310,8 @@
             _hookMove('setThrough');
 
             // Optional self-check: compares the hash against a full scan and logs any divergence.
-            // Off by default; enable FH.flags.verifyOccupancy when touching the hooks above.
-            if (FH.flags.verifyOccupancy) {
+            // Off by default; enable MV.flags.verifyOccupancy when touching the hooks above.
+            if (MV.flags.verifyOccupancy) {
                 var _vOrig = global.Game_Map.prototype.eventsXyNt;
                 var _vCount = 0;
                 global.Game_Map.prototype.eventsXyNt = function(x, y) {
@@ -1324,7 +1324,7 @@
                     }
                     if (fast.length !== slow.length) {
                         if (_vCount++ < 20) {
-                            console.error('FH occupancy mismatch at ' + x + ',' + y +
+                            console.error('MV occupancy mismatch at ' + x + ',' + y +
                                 ': hash=' + fast.length + ' scan=' + slow.length +
                                 ' (ids hash=' + fast.map(function(e) { return e._eventId; }).join(',') +
                                 ' scan=' + slow.map(function(e) { return e._eventId; }).join(',') + ')');
@@ -1333,7 +1333,7 @@
                     }
                     return fast;
                 };
-                console.log('FH: occupancy hash verification enabled (slow)');
+                console.log('MV: occupancy hash verification enabled (slow)');
             }
 
             var _origFindDir = global.Game_Character.prototype.findDirectionTo;
@@ -1369,7 +1369,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'gameplay.plugin-disables',
         phase: 'onload',
         flag: 'pluginDisables',

@@ -72,7 +72,7 @@ private:
     int logical_h_ = 624;
     uint64_t frame_num_ = 0;
     size_t vram_bytes_ = 0;
-    static constexpr size_t kMaxVramBytes = fh_config::kMaxVramBytes;
+    static constexpr size_t kMaxVramBytes = mv_config::kMaxVramBytes;
 
     SDL_Window* window_ = nullptr;
     SDL_Renderer* sdl_renderer_ = nullptr;

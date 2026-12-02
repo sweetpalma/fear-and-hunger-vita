@@ -18,7 +18,7 @@
     // map's worth of small scripts stay resident. get() is O(1); the O(n) scan for
     // the eviction victim only runs on a miss, which has already paid for a file
     // read and a JSON.parse.
-    function _fhByteLru(budgetBytes) {
+    function _mvByteLru(budgetBytes) {
         var map = Object.create(null);
         var bytes = 0;
         var tick = 0;
@@ -54,7 +54,7 @@
         };
     }
 
-    FH.patch({
+    MV.patch({
         id: 'data.lazy-db',
         phase: 'onload',
         flag: 'lazyData',
@@ -98,8 +98,8 @@
                 }
                 if (src === 'CommonEvents.json' && __native.fileExists('data/CommonEvents_meta.json')) {
                     var ceMeta = JSON.parse(__native.readText('data/CommonEvents_meta.json'));
-                    var cePROF = !!FH.flags.profile;
-                    var ceCache = _fhByteLru((+FH.flags.commonEventCacheKB || 2048) * 1024);
+                    var cePROF = !!MV.flags.profile;
+                    var ceCache = _mvByteLru((+MV.flags.commonEventCacheKB || 2048) * 1024);
                     var ceArr = new Array(ceMeta.length);
                     for (var i = 0; i < ceMeta.length; i++) {
                         if (!ceMeta[i]) {
@@ -141,7 +141,7 @@
 
     var _clearVitaMapCache = null;
 
-    FH.patch({
+    MV.patch({
         id: 'data.map-cache',
         phase: 'onload',
         flag: 'mapCache',
@@ -156,8 +156,8 @@
                 _vitaMapCache = {};
                 _vitaMapOrder = [];
             };
-            var _msPROF = !!FH.flags.profile;
-            var _mapScripts = _fhByteLru((+FH.flags.mapScriptCacheKB || 1536) * 1024);
+            var _msPROF = !!MV.flags.profile;
+            var _mapScripts = _mvByteLru((+MV.flags.mapScriptCacheKB || 1536) * 1024);
             function _attachLazyMapScripts(mapTag, mapObj) {
                 if (!mapObj || !mapObj.events) return;
                 for (var i = 0; i < mapObj.events.length; i++) {
@@ -238,7 +238,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'save.storage',
         phase: 'onload',
         kind: 'transparent',
@@ -508,7 +508,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'save.jsonex',
         phase: 'onload',
         flag: 'fastJsonEx',

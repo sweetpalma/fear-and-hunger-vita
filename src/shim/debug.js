@@ -2,7 +2,7 @@
     // debug.js - profilers and debug shortcuts (loads last: wraps the above)
     // ===================================================================
 
-    FH.patch({
+    MV.patch({
         id: 'debug.scene-logging',
         phase: 'onload',
         requires: ['SceneManager'],
@@ -26,7 +26,7 @@
             };
     });
 
-    FH.patch({
+    MV.patch({
         id: 'debug.scene-map-prof',
         phase: 'onload',
         flag: 'profile',
@@ -133,13 +133,13 @@
                 var n = _mp.frames, parts = [];
                 for (var k in _mp.t) parts.push(k + '=' + (_mp.t[k] / n).toFixed(1));
                 var nEv = ($gameMap && $gameMap.events) ? $gameMap.events().length : 0;
-                var calls = (global.__fhEvProfTotalCalls ? global.__fhEvProfTotalCalls() : 0) / n;
-                var boost = global.__fhCeBoostDuty ? global.__fhCeBoostDuty() : -1;
-                var ceMsg = global.__fhCeMsgDuty ? global.__fhCeMsgDuty() : -1;
+                var calls = (global.__mvEvProfTotalCalls ? global.__mvEvProfTotalCalls() : 0) / n;
+                var boost = global.__mvCeBoostDuty ? global.__mvCeBoostDuty() : -1;
+                var ceMsg = global.__mvCeMsgDuty ? global.__mvCeMsgDuty() : -1;
                 console.log('MapProf (inclusive ms/frame, ' + nEv + ' events, ' + calls.toFixed(0) +
                     ' ev.update/f' + (boost >= 0 ? ', ceBoost=' + boost.toFixed(0) + '%' : '') +
                     (ceMsg > 0 ? ', ceMsg=' + ceMsg.toFixed(0) + '%' : '') + '): ' + parts.join(' '));
-                var ep = global.__fhEvProf, rows = [];
+                var ep = global.__mvEvProf, rows = [];
                 for (var id in ep.cost) rows.push([id, ep.cost[id], ep.calls[id], ep.trig[id]]);
                 rows.sort(function(a, b) { return b[1] - a[1]; });
                 var top = [], sumEv = 0, i;
@@ -162,7 +162,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'debug.save-hotkey',
         phase: 'onload',
         flag: 'saveHotkey',
@@ -182,7 +182,7 @@
         });
     });
 
-    FH.patch({
+    MV.patch({
         id: 'debug.transition-prof',
         phase: 'onload',
         flag: 'profile',
@@ -265,7 +265,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'debug.boot-prof',
         phase: 'onload',
         flag: 'profile',

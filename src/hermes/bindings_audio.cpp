@@ -1,7 +1,7 @@
 #include "hermes/bindings_internal.h"
 #include "platform.h"
 
-namespace fh_jsi {
+namespace mv_jsi {
 
 void install_audio_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self) {
     bind_fn(rt, native, "audioLoad", 1, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
@@ -48,4 +48,4 @@ void install_audio_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* se
     });
 }
 
-} // namespace fh_jsi
+} // namespace mv_jsi

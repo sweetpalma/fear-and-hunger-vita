@@ -10,7 +10,7 @@
     var _IMG_CACHE_TILESETS   = (_memCfg && _memCfg.imageCacheTilesets > 0)? _memCfg.imageCacheTilesets: 8;
     var _IMG_CACHE_LIMIT_PIX  = (_memCfg && _memCfg.imageCacheLimitPix > 0)? _memCfg.imageCacheLimitPix: 6 * 1000 * 1000;
 
-    FH.patch({
+    MV.patch({
         id: 'memory.image-cache',
         phase: 'onload',
         kind: 'transparent',
@@ -23,7 +23,7 @@
             }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'memory.scene-teardown',
         phase: 'onload',
         requires: ['SceneManager'],
@@ -102,7 +102,7 @@
             // Per-phase timings have to stay inline: a wrapper cannot measure the
             // term/gc/create phases inside this replaced function. Gated so a
             // non-profiling build pays nothing for them.
-            var PROF = !!FH.flags.profile;
+            var PROF = !!MV.flags.profile;
 
             SceneManager.changeScene = function() {
                 if (this.isSceneChanging() && !this.isCurrentSceneBusy()) {
@@ -167,7 +167,7 @@
             };
     });
 
-    FH.patch({
+    MV.patch({
         id: 'memory.bitmap',
         phase: 'onload',
         flag: 'bitmapDedup',
@@ -284,7 +284,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'memory.window-back',
         phase: 'onload',
         kind: 'transparent',

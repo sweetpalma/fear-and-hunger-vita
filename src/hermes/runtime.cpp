@@ -10,8 +10,8 @@
 
 extern "C" {
 struct SHUnit;
-typedef SHUnit* (*FhAotCreator)(void);
-FhAotCreator fh_find_aot_unit(const char* rel_path);
+typedef SHUnit* (*MvAotCreator)(void);
+MvAotCreator mv_find_aot_unit(const char* rel_path);
 }
 
 namespace jsi = facebook::jsi;
@@ -37,8 +37,8 @@ bool JsRuntime::init() {
     // 4 MB steps during play, which costs collections we have already paid the address space
     // for. Sizing the heap to the pool up front trades nothing for fewer collections.
     auto gc_cfg = ::hermes::vm::GCConfig::Builder()
-                      .withInitHeapSize(fh_config::kHermesHeapBytes)
-                      .withMaxHeapSize(fh_config::kHermesHeapBytes)
+                      .withInitHeapSize(mv_config::kHermesHeapBytes)
+                      .withMaxHeapSize(mv_config::kHermesHeapBytes)
                       .build();
     cfg_builder.withGCConfig(gc_cfg);
 #endif
@@ -49,7 +49,7 @@ bool JsRuntime::init() {
     }
 
     platform::log_info("Static Hermes runtime initialized");
-    image_loader_.start(fh_config::kImageLoaderThreads);
+    image_loader_.start(mv_config::kImageLoaderThreads);
     install_native_bindings();
     return true;
 }
@@ -68,10 +68,10 @@ void JsRuntime::install_native_bindings() {
     jsi::Runtime& rt = *rt_;
     jsi::Object native(rt);
 
-    fh_jsi::install_fs_bindings(rt, native, this);
-    fh_jsi::install_canvas_bindings(rt, native, this);
-    fh_jsi::install_render_bindings(rt, native, this);
-    fh_jsi::install_audio_bindings(rt, native, this);
+    mv_jsi::install_fs_bindings(rt, native, this);
+    mv_jsi::install_canvas_bindings(rt, native, this);
+    mv_jsi::install_render_bindings(rt, native, this);
+    mv_jsi::install_audio_bindings(rt, native, this);
 
     rt.global().setProperty(rt, "__native", std::move(native));
 }
@@ -112,7 +112,7 @@ bool JsRuntime::eval_file(const std::string& full_path, const std::string& displ
     eval_depth_++;
     double t_eval0 = platform::now_ms();
     bool is_aot = false;
-    if (FhAotCreator creator = fh_find_aot_unit(key.c_str())) {
+    if (MvAotCreator creator = mv_find_aot_unit(key.c_str())) {
         is_aot = true;
         try {
             rt_->evaluateSHUnit(creator);
@@ -204,7 +204,7 @@ void JsRuntime::flush_loaded_images() {
 #ifdef PLATFORM_VITA
     // Keep file-backed CPU image buffers bounded in Newlib heap: any image not yet drawn
     // (preloaded/reserved/culled) will reload transparently from game.pak on first draw.
-    if (canvas_bytes() > fh_config::kVitaMaxCanvasCpuBytes) {
+    if (canvas_bytes() > mv_config::kVitaMaxCanvasCpuBytes) {
         unload_file_backed_cpu_pixels();
     }
 #endif

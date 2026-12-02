@@ -23,7 +23,7 @@ static std::string g_game_dir;
 static std::string g_save_dir;
 static std::string g_shim_path;
 
-// --- Single-file FHPAK001 virtual archive ---
+// --- Single-file MVPAK001 virtual archive ---
 struct PakEntry {
     uint64_t offset;
     uint64_t size;
@@ -56,9 +56,9 @@ static bool mount_pak(const std::string& pak_path) {
     SceUID fd = sceIoOpen(pak_path.c_str(), SCE_O_RDONLY, 0);
     if (fd < 0) return false;
 
-    if (sceIoPread(fd, hdr, 24, 0) != 24 || std::memcmp(hdr, "FHPAK001", 8) != 0) {
+    if (sceIoPread(fd, hdr, 24, 0) != 24 || std::memcmp(hdr, "MVPAK001", 8) != 0) {
         sceIoClose(fd);
-        log_error("Invalid FHPAK header in %s", pak_path.c_str());
+        log_error("Invalid MVPAK header in %s", pak_path.c_str());
         return false;
     }
     std::memcpy(&count, hdr + 8, 4);
@@ -85,9 +85,9 @@ static bool mount_pak(const std::string& pak_path) {
     FILE* f = std::fopen(pak_path.c_str(), "rb");
     if (!f) return false;
 
-    if (std::fread(hdr, 1, 24, f) != 24 || std::memcmp(hdr, "FHPAK001", 8) != 0) {
+    if (std::fread(hdr, 1, 24, f) != 24 || std::memcmp(hdr, "MVPAK001", 8) != 0) {
         std::fclose(f);
-        log_error("Invalid FHPAK header in %s", pak_path.c_str());
+        log_error("Invalid MVPAK header in %s", pak_path.c_str());
         return false;
     }
     std::memcpy(&count, hdr + 8, 4);
@@ -123,7 +123,7 @@ static bool mount_pak(const std::string& pak_path) {
     g_pak_index.clear();
     g_pak_index.reserve(count);
     size_t pos = 0;
-    uint32_t fhtex_count = 0;
+    uint32_t mvtex_count = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (pos + 2 > toc_bytes) {
 #ifdef PLATFORM_VITA
@@ -150,8 +150,8 @@ static bool mount_pak(const std::string& pak_path) {
         std::memcpy(&e.offset, toc_buf.data() + pos, 8);
         std::memcpy(&e.size, toc_buf.data() + pos + 8, 8);
         pos += 16;
-        if (rel.size() > 6 && rel.compare(rel.size() - 6, 6, ".fhtex") == 0) {
-            fhtex_count++;
+        if (rel.size() > 6 && rel.compare(rel.size() - 6, 6, ".mvtex") == 0) {
+            mvtex_count++;
         }
         g_pak_index.emplace(std::move(rel), e);
     }
@@ -164,8 +164,8 @@ static bool mount_pak(const std::string& pak_path) {
 #endif
     g_pak_mounted = true;
     double t_end = now_ms();
-    log_info("Mounted %s (%u files indexed, %u .fhtex) [BootProf: total=%.1fms toc_read=%.1fms(%uKB) toc_index=%.1fms]",
-             pak_path.c_str(), count, fhtex_count,
+    log_info("Mounted %s (%u files indexed, %u .mvtex) [BootProf: total=%.1fms toc_read=%.1fms(%uKB) toc_index=%.1fms]",
+             pak_path.c_str(), count, mvtex_count,
              t_end - t0, t_read1 - t_read0, static_cast<unsigned>(toc_bytes / 1024), t_idx1 - t_read1);
     return true;
 }
@@ -306,10 +306,10 @@ bool file_exists(const std::string& full_path) {
         std::string key = to_pak_key(full_path);
         if (!key.empty()) {
             if (g_pak_index.find(key) != g_pak_index.end()) return true;
-            // Also treat pre-decoded .fhtex textures as satisfying .png existence checks
+            // Also treat pre-decoded .mvtex textures as satisfying .png existence checks
             if (key.size() > 4 && key.compare(key.size() - 4, 4, ".png") == 0) {
-                std::string fhtex_key = key.substr(0, key.size() - 4) + ".fhtex";
-                if (g_pak_index.find(fhtex_key) != g_pak_index.end()) return true;
+                std::string mvtex_key = key.substr(0, key.size() - 4) + ".mvtex";
+                if (g_pak_index.find(mvtex_key) != g_pak_index.end()) return true;
             }
         }
     }

@@ -17,7 +17,7 @@ void ImageLoader::start(int num_threads) {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     // Ensure plenty of stack for libpng / stb_image on PS Vita
-    pthread_attr_setstacksize(&attr, fh_config::kImageLoaderStackBytes);
+    pthread_attr_setstacksize(&attr, mv_config::kImageLoaderStackBytes);
 
     for (int i = 0; i < num_threads; ++i) {
         pthread_t tid{};

@@ -8,7 +8,7 @@ Total desktop `/www/` size is **~830 MB**:
 
  - **`/img/`:**
    - **Size:** 482 MB
-   - **Contents & Notes:** 2,074 `.rpgmvp` encrypted PNGs + loose `.png` + stray `.psd` files. Largest subdirs: `sv_actors` (220 MB, 16-bit + half-res `FHT2`), `characters` (68 MB), `tilesets` (63 MB), `pictures` (51 MB), `enemies` (31 MB), `battlebacks2` (18 MB), `animations` (11 MB), `parallaxes` (9.4 MB), `faces` (6.3 MB).
+   - **Contents & Notes:** 2,074 `.rpgmvp` encrypted PNGs + loose `.png` + stray `.psd` files. Largest subdirs: `sv_actors` (220 MB, 16-bit + half-res `MVT2`), `characters` (68 MB), `tilesets` (63 MB), `pictures` (51 MB), `enemies` (31 MB), `battlebacks2` (18 MB), `animations` (11 MB), `parallaxes` (9.4 MB), `faces` (6.3 MB).
  - **`/audio/`:**
    - **Size:** 200 MB
    - **Contents & Notes:** 433 `.rpgmvo` encrypted Ogg Vorbis files (`bgm`, `bgs`, `me`, `se`) + stray `.xmp` metadata.
@@ -86,9 +86,9 @@ What it does:
  - Patches `System.json` (`hasEncryptedImages: false`, `hasEncryptedAudio: false`) and disables some plugins in `plugins.js`.
  - Splits `Troops.json` (221 files), `CommonEvents.json` (316 files), and large `MapXXX.json` event command lists (**6,125** files under `data/map_scripts/`) for on-demand LRU loading.
  - Repacks .PNG files to LZ4:
-   - **FHT2:** across `animations`, `battlebacks1/2`, `characters`, `enemies`, `faces`, `parallaxes`, `pictures`, `sv_actors`, `tilesets`, `titles1/2` — with **269** giant `> 1024 px` sheets in `sv_actors`, `pictures`, and `enemies` automatically half-res downscaled (`0x100` flag, **8×** less RAM/VRAM).
-   - **FHTX:** for `img/system/` to keep UI windowskin gradients crisp.
- - Packs all **9,471** files (packing `.fhtex` instead of the replaced `.png`) into a single `FHPAK001` archive.
+   - **MVT2:** across `animations`, `battlebacks1/2`, `characters`, `enemies`, `faces`, `parallaxes`, `pictures`, `sv_actors`, `tilesets`, `titles1/2` — with **269** giant `> 1024 px` sheets in `sv_actors`, `pictures`, and `enemies` automatically half-res downscaled (`0x100` flag, **8×** less RAM/VRAM).
+   - **MVTX:** for `img/system/` to keep UI windowskin gradients crisp.
+ - Packs all **9,471** files (packing `.mvtex` instead of the replaced `.png`) into a single `MVPAK001` archive.
 
 ## 5. Vita Memory Budget & Future Optimizations
 
@@ -118,4 +118,4 @@ What it does:
 - **Static Hermes**: MIT-licensed AOT JS compiler & VM, built into the `fear-and-hunger-vita` Docker image via [docker/hermes-vita.Dockerfile](../docker/hermes-vita.Dockerfile).
 - **STB single-header libraries** (`src/vendor/stb`): `stb_image.h`, `stb_truetype.h`, `stb_vorbis.c` (Public Domain / MIT).
 - **SDL2, libpng, zlib** (bundled in `vitasdk/vitasdk` Docker image with `vitaGL` for PS Vita).
-- **Pillow + numpy + lz4** (in [docker/bundle.Dockerfile](../docker/bundle.Dockerfile)) for `FHT2`/`FHTX` pre-decoding; C++ decompression uses a zero-dependency inline LZ4 raw-block decoder in [src/canvas2d.cpp](../src/canvas2d.cpp).
+- **Pillow + numpy + lz4** (in [docker/bundle.Dockerfile](../docker/bundle.Dockerfile)) for `MVT2`/`MVTX` pre-decoding; C++ decompression uses a zero-dependency inline LZ4 raw-block decoder in [src/canvas2d.cpp](../src/canvas2d.cpp).

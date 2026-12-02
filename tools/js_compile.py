@@ -3,7 +3,7 @@
 ahead-of-time into C source files via Static Hermes (shermes).
 
 Outputs into <out_dir>:
-  - fh_*.c             (shermes-compiled C for bootstrap + each JS module)
+  - mv_*.c             (shermes-compiled C for bootstrap + each JS module)
   - aot_registry.c     (lookup table mapping rel_path -> SHUnitCreator)
   - aot_sources.cmake  (CMake list of generated .c files)
 """
@@ -48,15 +48,15 @@ def default_shermes() -> str:
 
 
 def read_flag_names(shim_dir: Path) -> set:
-    """Collect the FH.flags keys declared in registry.js.
+    """Collect the MV.flags keys declared in registry.js.
 
     Used to reject a misspelled --flag at build time instead of silently
     setting a property no patch ever reads.
     """
     text = (shim_dir / "registry.js").read_text(encoding="utf-8")
-    match = re.search(r"FH\.flags\s*=\s*\{(.*?)\n    \};", text, re.S)
+    match = re.search(r"MV\.flags\s*=\s*\{(.*?)\n    \};", text, re.S)
     if not match:
-        raise ValueError("Could not find the FH.flags block in registry.js")
+        raise ValueError("Could not find the MV.flags block in registry.js")
     return set(re.findall(r"^\s{8}([A-Za-z_]\w*)\s*:", match.group(1), re.M))
 
 
@@ -131,20 +131,20 @@ def bundle_shim(shim_dir: Path, out_file: Path, exclude_tags=(), flag_overrides=
         chunks.append(f"\n// === {rel} ===\n")
         chunks.append(path.read_text(encoding="utf-8"))
 
-    # Flag overrides go last, after every module has been concatenated. FH is a
+    # Flag overrides go last, after every module has been concatenated. MV is a
     # plain var in registry.js, so it is in scope here, and nothing has called
-    # FH.run() yet -- the phases are driven later from C++ via __patchRpgCore
+    # MV.run() yet -- the phases are driven later from C++ via __patchRpgCore
     # and __triggerOnload, so the patches still see the overridden values.
     if flag_overrides:
         chunks.append("\n// === build-time flag overrides (tools/js_compile.py) ===\n")
         summary = []
         for key in sorted(flag_overrides):
             literal = json.dumps(flag_overrides[key])
-            chunks.append(f"    FH.flags.{key} = {literal};\n")
+            chunks.append(f"    MV.flags.{key} = {literal};\n")
             summary.append(f"{key}={literal}")
         # Surfaced in debug.log so a profiling build is never mistaken for a
         # release one when reading a log after the fact.
-        banner = json.dumps("[Build] FH.flags overridden: " + " ".join(summary))
+        banner = json.dumps("[Build] MV.flags overridden: " + " ".join(summary))
         chunks.append(f"    console.log({banner});\n")
 
     chunks.append("\n})(globalThis);\n")
@@ -172,14 +172,14 @@ def main() -> int:
     ap.add_argument(
         "--debug",
         action="store_true",
-        help="profiling build: sets FH.flags.profile and FH.flags.deepEventProfile",
+        help="profiling build: sets MV.flags.profile and MV.flags.deepEventProfile",
     )
     ap.add_argument(
         "--flag",
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="override one FH.flag from registry.js, value as JSON (repeatable)",
+        help="override one MV.flag from registry.js, value as JSON (repeatable)",
     )
     args = ap.parse_args()
 
@@ -251,7 +251,7 @@ def main() -> int:
     units = []  # (rel_path, unit_name, c_filename)
     changed_count = 0
     for idx, (rel, compile_src) in enumerate(modules):
-        unit_name = f"fh_{idx:02d}_{sanitize_ident(Path(rel).stem)}"
+        unit_name = f"mv_{idx:02d}_{sanitize_ident(Path(rel).stem)}"
         c_name = f"{unit_name}.c"
         c_path = out_dir / c_name
         tmp_c_path = tmp_dir / c_name
@@ -278,10 +278,11 @@ def main() -> int:
             changed_count += 1
         units.append((rel, unit_name, c_name))
 
-    # Remove stale fh_*.c files that are no longer in the unit list
-    for old_c in out_dir.glob("fh_*.c"):
-        if old_c.name not in generated_names:
-            old_c.unlink()
+    # Remove stale mv_*.c (and legacy fh_*.c) files that are no longer in the unit list
+    for pattern in ("mv_*.c", "fh_*.c"):
+        for old_c in out_dir.glob(pattern):
+            if old_c.name not in generated_names:
+                old_c.unlink()
 
     # Generate aot_registry.c
     reg_lines = [
@@ -296,9 +297,9 @@ def main() -> int:
         "typedef struct {",
         "    const char *path;",
         "    SHUnit *(*creator)(void);",
-        "} FhAotEntry;",
+        "} MvAotEntry;",
         "",
-        "static const FhAotEntry kAotEntries[] = {",
+        "static const MvAotEntry kAotEntries[] = {",
     ]
     for rel, unit_name, _ in units:
         reg_lines.append(f'    {{"{rel}", sh_export_{unit_name}}},')
@@ -306,7 +307,7 @@ def main() -> int:
         "    {NULL, NULL}",
         "};",
         "",
-        "SHUnit *(*fh_find_aot_unit(const char *rel_path))(void) {",
+        "SHUnit *(*mv_find_aot_unit(const char *rel_path))(void) {",
         "    if (!rel_path) return NULL;",
         "    for (size_t i = 0; kAotEntries[i].path != NULL; ++i) {",
         "        if (strcmp(kAotEntries[i].path, rel_path) == 0) {",

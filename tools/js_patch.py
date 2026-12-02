@@ -1,9 +1,9 @@
-"""Explicit lexical eval() -> cached __fhFn().call() patches for Static Hermes.
+"""Explicit lexical eval() -> cached __mvFn().call() patches for Static Hermes.
 
 Hermes treats all eval() calls as indirect (global-scope) by design. These
 build-time rewrites preserve exact lexical variable access for RPG Maker MV's
 rpg_objects.js and the 12 Yanfly/Olivia/HIME plugins that evaluate formulas
-referencing local variables, while memoizing compiled Functions via __fhFn().
+referencing local variables, while memoizing compiled Functions via __mvFn().
 """
 
 import re
@@ -321,7 +321,7 @@ _PARAM_IDENT_RE = re.compile(r"^'([A-Za-z_$][A-Za-z0-9_$]*)'\s*,\s*")
 
 
 def _cache_new_function(expr: str) -> str:
-    """Rewrite `(new Function('p1', 'p2', body))` -> `__fhFn('p1,p2', body)`."""
+    """Rewrite `(new Function('p1', 'p2', body))` -> `__mvFn('p1,p2', body)`."""
     needle = "(new Function("
     out = []
     pos = 0
@@ -363,7 +363,7 @@ def _cache_new_function(expr: str) -> str:
             params.append(m.group(1))
             rest = rest[m.end() :]
         params_key = ",".join(params)
-        out.append(f"__fhFn('{params_key}', {rest})")
+        out.append(f"__mvFn('{params_key}', {rest})")
         pos = i
     return "".join(out)
 

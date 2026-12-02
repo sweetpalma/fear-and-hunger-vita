@@ -1,6 +1,6 @@
 #include "hermes/bindings_internal.h"
 
-namespace fh_jsi {
+namespace mv_jsi {
 
 void install_render_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self) {
     bind_fn(rt, native, "renderBegin", 0, [self](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {
@@ -137,4 +137,4 @@ void install_render_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
     });
 }
 
-} // namespace fh_jsi
+} // namespace mv_jsi

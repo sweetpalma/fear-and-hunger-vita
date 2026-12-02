@@ -20,8 +20,8 @@
 #include <malloc.h>
 #include <mutex>
 // Vita default main thread stack is only 256 KB; sizes come from src/vita_config.h.
-int _newlib_heap_size_user = static_cast<int>(fh_config::kVitaNewlibHeapBytes);
-unsigned int sceUserMainThreadStackSize = static_cast<unsigned int>(fh_config::kVitaMainThreadStackBytes);
+int _newlib_heap_size_user = static_cast<int>(mv_config::kVitaNewlibHeapBytes);
+unsigned int sceUserMainThreadStackSize = static_cast<unsigned int>(mv_config::kVitaMainThreadStackBytes);
 
 // Suppress vitaGL's built-in boot splashscreen (precompiled into vitasdk's libvitaGL.a)
 extern "C" void __wrap_invoke_splashscreen(void) {}
@@ -29,8 +29,8 @@ extern "C" void __wrap_invoke_splashscreen(void) {}
 // Dedicated OS memblock pool for 4 MB-aligned Hermes HadesGC segments via --wrap=memalign/--wrap=free.
 // Completely isolated from newlib dlmalloc so Canvas2D allocations can NEVER fragment Hermes GC segments!
 namespace {
-constexpr size_t kHermesSegSize = fh_config::kHermesSegBytes;
-constexpr size_t kHermesMaxSegs = fh_config::kHermesMaxSegs;
+constexpr size_t kHermesSegSize = mv_config::kHermesSegBytes;
+constexpr size_t kHermesMaxSegs = mv_config::kHermesMaxSegs;
 
 std::mutex g_hermes_pool_mu;
 uintptr_t g_hermes_pool_base = 0;

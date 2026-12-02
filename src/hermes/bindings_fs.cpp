@@ -4,7 +4,7 @@
 
 #include <jsi/instrumentation.h>
 
-namespace fh_jsi {
+namespace mv_jsi {
 
 void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self) {
     bind_fn(rt, native, "log", 1, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
@@ -68,12 +68,12 @@ void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self)
 
     bind_fn(rt, native, "memoryConfig", 0, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {
         jsi::Object cfg(rt);
-        cfg.setProperty(rt, "gcJsHeapMB", jsi::Value(fh_config::kGcJsHeapLimitMB));
-        cfg.setProperty(rt, "gcCanvasMapMB", jsi::Value(fh_config::kGcCanvasMapLimitMB));
-        cfg.setProperty(rt, "gcCanvasUiMB", jsi::Value(fh_config::kGcCanvasUiLimitMB));
-        cfg.setProperty(rt, "imageCacheKeep", jsi::Value(fh_config::kImageCacheKeepOthers));
-        cfg.setProperty(rt, "imageCacheTilesets", jsi::Value(fh_config::kImageCacheKeepTilesets));
-        cfg.setProperty(rt, "imageCacheLimitPix", jsi::Value(fh_config::kImageCacheLimitPix));
+        cfg.setProperty(rt, "gcJsHeapMB", jsi::Value(mv_config::kGcJsHeapLimitMB));
+        cfg.setProperty(rt, "gcCanvasMapMB", jsi::Value(mv_config::kGcCanvasMapLimitMB));
+        cfg.setProperty(rt, "gcCanvasUiMB", jsi::Value(mv_config::kGcCanvasUiLimitMB));
+        cfg.setProperty(rt, "imageCacheKeep", jsi::Value(mv_config::kImageCacheKeepOthers));
+        cfg.setProperty(rt, "imageCacheTilesets", jsi::Value(mv_config::kImageCacheKeepTilesets));
+        cfg.setProperty(rt, "imageCacheLimitPix", jsi::Value(mv_config::kImageCacheLimitPix));
         return jsi::Value(rt, cfg);
     });
 
@@ -144,4 +144,4 @@ void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self)
     });
 }
 
-} // namespace fh_jsi
+} // namespace mv_jsi

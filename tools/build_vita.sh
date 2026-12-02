@@ -6,7 +6,7 @@
 #
 #   docker compose run --rm vita                       # release build
 #   docker compose run --rm vita --debug               # profiling build
-#   docker compose run --rm vita --flag frameCap=60    # override one FH.flag
+#   docker compose run --rm vita --flag frameCap=60    # override one MV.flag
 #
 # docker-compose.yml wires this up as an ENTRYPOINT rather than a `command`,
 # because `docker compose run SERVICE ARGS...` replaces `command` instead of

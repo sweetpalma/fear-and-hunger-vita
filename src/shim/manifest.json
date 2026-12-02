@@ -2,7 +2,7 @@
   "comment": [
     "Load order for the Fear & Hunger shim. tools/js_compile.py concatenates",
     "these modules in this exact order into a single IIFE (AOT unit #0).",
-    "Order matters: registry.js first (defines FH), then the environment",
+    "Order matters: registry.js first (defines MV), then the environment",
     "providers, then the MV patch modules. debug.js must stay last because its",
     "profilers wrap patches registered by memory.js, render.js and gameplay.js.",
     "Every .js file in src/shim must be listed here or the build fails.",

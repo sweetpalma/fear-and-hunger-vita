@@ -12,11 +12,11 @@
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
 
-using fh_config::kSeCacheMaxFileBytes;
-using fh_config::kSeCacheMaxTotalBytes;
-using fh_config::kSeCacheMaxEntries;
-using fh_config::kStoppedAudioMaxBytes;
-using fh_config::kMaxActiveSounds;
+using mv_config::kSeCacheMaxFileBytes;
+using mv_config::kSeCacheMaxTotalBytes;
+using mv_config::kSeCacheMaxEntries;
+using mv_config::kStoppedAudioMaxBytes;
+using mv_config::kMaxActiveSounds;
 
 AudioEngine::~AudioEngine() {
     shutdown();
@@ -35,7 +35,7 @@ bool AudioEngine::init(bool headless) {
     want.freq = 44100;
     want.format = AUDIO_S16SYS;
     want.channels = 2;
-    want.samples = fh_config::kAudioBufferSamples;
+    want.samples = mv_config::kAudioBufferSamples;
     want.callback = &AudioEngine::sdl_callback;
     want.userdata = this;
 

@@ -9,7 +9,7 @@
 #include <string>
 #include <utility>
 
-namespace fh_jsi {
+namespace mv_jsi {
 
 namespace jsi = facebook::jsi;
 
@@ -77,4 +77,4 @@ void install_canvas_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
 void install_render_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self);
 void install_audio_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self);
 
-} // namespace fh_jsi
+} // namespace mv_jsi

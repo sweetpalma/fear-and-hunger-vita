@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 
-namespace fh_jsi {
+namespace mv_jsi {
 
 namespace {
 
@@ -296,4 +296,4 @@ void install_canvas_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
     });
 }
 
-} // namespace fh_jsi
+} // namespace mv_jsi

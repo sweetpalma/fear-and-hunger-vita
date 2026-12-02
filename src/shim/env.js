@@ -24,19 +24,19 @@
     };
 
     // --- Compiled Function Cache (avoids re-parsing/compiling event scripts & formulas every frame) ---
-    var _fhFnCache = Object.create(null);
-    var _fhFnCount = 0;
-    global.__fhFn = function(paramsKey, body) {
+    var _mvFnCache = Object.create(null);
+    var _mvFnCount = 0;
+    global.__mvFn = function(paramsKey, body) {
         var key = paramsKey + '\0' + body;
-        var fn = _fhFnCache[key];
+        var fn = _mvFnCache[key];
         if (fn) return fn;
-        if (_fhFnCount >= 2048) {
-            _fhFnCache = Object.create(null);
-            _fhFnCount = 0;
+        if (_mvFnCount >= 2048) {
+            _mvFnCache = Object.create(null);
+            _mvFnCount = 0;
         }
         fn = paramsKey ? new Function(paramsKey, body) : new Function(body);
-        _fhFnCache[key] = fn;
-        _fhFnCount++;
+        _mvFnCache[key] = fn;
+        _mvFnCount++;
         return fn;
     };
 
@@ -56,7 +56,7 @@
     // gameplay.ui-speed-scale compensate the frame-timed movement, UI and animation timers
     // from real frame delta, so there is no longer a scene that needs exempting.
     if (typeof __native.setFrameCap === 'function') {
-        __native.setFrameCap(+FH.flags.frameCap || 0);
+        __native.setFrameCap(+MV.flags.frameCap || 0);
     }
 
     var _nextTimerId = 1;
@@ -270,11 +270,11 @@
     // Called from C++: src/main.cpp (__patchRpgCore) and
     // src/hermes/runtime.cpp (__triggerOnload, __tickFrame).
     global.__patchRpgCore = function() {
-        FH.run('rpgcore');
+        MV.run('rpgcore');
     };
 
     global.__triggerOnload = function() {
-        FH.run('onload');
+        MV.run('onload');
         if (typeof global.onload === 'function') {
             global.onload();
         }

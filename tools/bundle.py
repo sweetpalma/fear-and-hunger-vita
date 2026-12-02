@@ -23,17 +23,17 @@ try:
     from PIL import Image as PILImage
     import lz4.block as lz4_block
     import numpy as np
-    HAS_FHTEX = True
+    HAS_MVTEX = True
 except ImportError:
-    HAS_FHTEX = False
+    HAS_MVTEX = False
 
 SKIP_DIRS = {"__MACOSX", "js_copies", "save"}
 SKIP_EXTS = {".psd", ".xmp", ".node"}
 SKIP_NAMES = {".DS_Store", "Thumbs.db", "greenworks.js"}
 
-# All runtime image folders pre-decoded to LZ4-compressed 16-bit/half-res FHT2 (.fhtex)
+# All runtime image folders pre-decoded to LZ4-compressed 16-bit/half-res MVT2 (.mvtex)
 # for ~30x faster Vita loading and 2x-8x lower RAM/VRAM!
-FHTEX_FOLDERS = {
+MVTEX_FOLDERS = {
     "tilesets", "characters", "pictures", "enemies",
     "battlebacks1", "battlebacks2", "system",
     "titles1", "titles2", "faces", "parallaxes",
@@ -164,10 +164,10 @@ def split_large_databases(dst_root: Path) -> None:
         print(f"  Split {split_events} event scripts across {split_maps} large MapXXX.json files")
 
 
-def convert_hot_pngs_to_fhtex(dst_root: Path, force: bool = False) -> None:
-    """Pre-decode PNG folders into LZ4-compressed 16-bit/half-res FHT2 (.fhtex) for Vita."""
-    if not HAS_FHTEX:
-        print("  Skipping .fhtex pre-decoding (install 'pillow', 'lz4', and 'numpy' to enable)")
+def convert_hot_pngs_to_mvtex(dst_root: Path, force: bool = False) -> None:
+    """Pre-decode PNG folders into LZ4-compressed 16-bit/half-res MVT2 (.mvtex) for Vita."""
+    if not HAS_MVTEX:
+        print("  Skipping .mvtex pre-decoding (install 'pillow', 'lz4', and 'numpy' to enable)")
         return
 
     img_root = dst_root / "img"
@@ -175,21 +175,21 @@ def convert_hot_pngs_to_fhtex(dst_root: Path, force: bool = False) -> None:
         return
 
     jobs = []
-    for folder in sorted(FHTEX_FOLDERS):
+    for folder in sorted(MVTEX_FOLDERS):
         sub = img_root / folder
         if not sub.is_dir():
             continue
         for png_path in sorted(sub.rglob("*.png")):
-            fhtex_path = png_path.with_suffix(".fhtex")
-            if force or not fhtex_path.exists():
-                jobs.append((folder, png_path, fhtex_path))
+            mvtex_path = png_path.with_suffix(".mvtex")
+            if force or not mvtex_path.exists():
+                jobs.append((folder, png_path, mvtex_path))
 
     if not jobs:
-        print("  All hot .fhtex textures already up to date")
+        print("  All hot .mvtex textures already up to date")
         return
 
     def _encode_one(item):
-        folder, png_path, fhtex_path = item
+        folder, png_path, mvtex_path = item
         with PILImage.open(png_path) as im:
             rgba_im = im.convert("RGBA")
             orig_w, orig_h = rgba_im.size
@@ -205,7 +205,7 @@ def convert_hot_pngs_to_fhtex(dst_root: Path, force: bool = False) -> None:
         if folder == "system":
             raw = arr.astype(np.uint8).tobytes()
             comp = lz4_block.compress(raw, mode="high_compression", compression=9, store_size=False)
-            header = struct.pack("<4sIII", b"FHTX", orig_w, orig_h, len(comp))
+            header = struct.pack("<4sIII", b"MVTX", orig_w, orig_h, len(comp))
         else:
             r = arr[:, :, 0]
             g = arr[:, :, 1]
@@ -224,26 +224,26 @@ def convert_hot_pngs_to_fhtex(dst_root: Path, force: bool = False) -> None:
             phys_w, phys_h = rgba_im.size
             raw = px16.astype("<u2").tobytes()
             comp = lz4_block.compress(raw, mode="high_compression", compression=9, store_size=False)
-            header = struct.pack("<4sIIII", b"FHT2", phys_w, phys_h, fmt_flags, len(comp))
+            header = struct.pack("<4sIIII", b"MVT2", phys_w, phys_h, fmt_flags, len(comp))
 
-        fhtex_path.write_bytes(header + comp)
+        mvtex_path.write_bytes(header + comp)
         return png_path.stat().st_size, len(header) + len(comp)
 
     png_total = 0
-    fhtex_total = 0
+    mvtex_total = 0
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
         for p_sz, f_sz in ex.map(_encode_one, jobs):
             png_total += p_sz
-            fhtex_total += f_sz
+            mvtex_total += f_sz
 
     print(
-        f"  Pre-decoded {len(jobs)} hot PNGs -> .fhtex (LZ4): "
-        f"{png_total / (1024*1024):.1f} MB PNG -> {fhtex_total / (1024*1024):.1f} MB .fhtex"
+        f"  Pre-decoded {len(jobs)} hot PNGs -> .mvtex (LZ4): "
+        f"{png_total / (1024*1024):.1f} MB PNG -> {mvtex_total / (1024*1024):.1f} MB .mvtex"
     )
 
 
 def pack_directory(src_dir: Path, pak_path: Path) -> None:
-    """Pack all files under src_dir into a single FHPAK001 archive (zero CPU overhead on Vita)."""
+    """Pack all files under src_dir into a single MVPAK001 archive (zero CPU overhead on Vita)."""
     pak_path.parent.mkdir(parents=True, exist_ok=True)
     entries = []
     skipped_replaced_pngs = 0
@@ -253,8 +253,8 @@ def pack_directory(src_dir: Path, pak_path: Path) -> None:
         for name in sorted(files):
             if name in SKIP_NAMES:
                 continue
-            # If a pre-decoded .fhtex exists alongside a .png, only pack the .fhtex into game.pak
-            if name.lower().endswith(".png") and (name[:-4] + ".fhtex") in file_set:
+            # If a pre-decoded .mvtex exists alongside a .png, only pack the .mvtex into game.pak
+            if name.lower().endswith(".png") and (name[:-4] + ".mvtex") in file_set:
                 skipped_replaced_pngs += 1
                 continue
             full = Path(root) / name
@@ -278,7 +278,7 @@ def pack_directory(src_dir: Path, pak_path: Path) -> None:
             out.write(struct.pack("<QQ", offset, size))
 
         out.seek(0)
-        out.write(b"FHPAK001")
+        out.write(b"MVPAK001")
         out.write(struct.pack("<IIQ", len(toc), 0, toc_offset))
 
     pak_mb = pak_path.stat().st_size / (1024 * 1024)
@@ -289,8 +289,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare Fear & Hunger assets for QuickJS/Vita")
     parser.add_argument("--src", default="data/game/www", help="Source RPG Maker MV www directory")
     parser.add_argument("--dst", default="build/data", help="Output directory")
-    parser.add_argument("--pack", default="", help="Also pack into a single-file FHPAK archive (e.g. build/game.pak)")
-    parser.add_argument("--no-fhtex", action="store_true", help="Skip pre-decoding hot PNGs to LZ4 .fhtex")
+    parser.add_argument("--pack", default="", help="Also pack into a single-file MVPAK archive (e.g. build/game.pak)")
+    parser.add_argument("--no-mvtex", action="store_true", help="Skip pre-decoding hot PNGs to LZ4 .mvtex")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output files")
     args = parser.parse_args()
 
@@ -372,8 +372,8 @@ def main() -> int:
                 stats["total_out_bytes"] += dst_file.stat().st_size
 
     split_large_databases(dst_root)
-    if not args.no_fhtex:
-        convert_hot_pngs_to_fhtex(dst_root, force=args.force)
+    if not args.no_mvtex:
+        convert_hot_pngs_to_mvtex(dst_root, force=args.force)
 
     print(
         f"Done!\n"

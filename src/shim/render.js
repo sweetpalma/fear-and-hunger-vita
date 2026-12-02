@@ -2,7 +2,7 @@
     // render.js - GPU tilemap, lighting, sprite culling
     // ===================================================================
 
-    FH.patch({
+    MV.patch({
         id: 'render.pictures',
         phase: 'onload',
         kind: 'transparent',
@@ -65,7 +65,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'render.lazy-character-sprites',
         phase: 'onload',
         flag: 'lazyCharacterSprites',
@@ -105,7 +105,7 @@
 
         global.Spriteset_Map.prototype.createCharacters = function() {
             this._characterSprites = [];
-            this._fhLazyChars = true;
+            this._mvLazyChars = true;
             _missing = Object.create(null);
             var skipped = 0;
             var evs = global.$gameMap.events();
@@ -146,7 +146,7 @@
             if (_missing === null || id === undefined || !_missing[id]) return;
             var scene = global.SceneManager && global.SceneManager._scene;
             var ss = scene && scene._spriteset;
-            if (!ss || !ss._fhLazyChars || !ss._characterSprites || !ss._tilemap) return;
+            if (!ss || !ss._mvLazyChars || !ss._characterSprites || !ss._tilemap) return;
             delete _missing[id];
             var sp = new global.Sprite_Character(ch);
             // Sprite_Character sets z only in updatePosition, and initMembers leaves it
@@ -189,7 +189,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'render.character-cull',
         phase: 'onload',
         flag: 'cullSprites',
@@ -213,7 +213,7 @@
                     // by event id. The camera moves at most ~0.25 tiles/frame and the viewport
                     // test below carries a 2-tile margin, so a sprite cannot come into view
                     // unnoticed; a fresh spriteset (_vitaInited false) always takes the full path.
-                    if (this._fhOffScreen && _offThrottle &&
+                    if (this._mvOffScreen && _offThrottle &&
                         ((ch._eventId + MVGraphics.frameCount) & 3) !== 0) {
                         return;
                     }
@@ -223,12 +223,12 @@
                     var noAnim = (!this._animationSprites || this._animationSprites.length === 0) && !this._balloonSprite;
                     if ((dx < -2 || dx > 19 || dy < -2 || dy > 15) && noAnim) {
                         this.visible = false;
-                        this._fhOffScreen = true;
+                        this._mvOffScreen = true;
                         return;
                     }
                     var justAppeared = false;
-                    if (this._fhOffScreen) {
-                        this._fhOffScreen = false;
+                    if (this._mvOffScreen) {
+                        this._mvOffScreen = false;
                         // Take the full path this frame: visible is only restored by
                         // Sprite_Base.updateVisibility, so returning early via the stationary
                         // throttle below would leave a sprite that has just come back into view
@@ -271,7 +271,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'render.tilemap-sort',
         phase: 'onload',
         flag: 'cullSprites',
@@ -306,7 +306,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'render.lighting',
         phase: 'onload',
         flag: 'gpuLighting',
@@ -466,7 +466,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'render.tilemap',
         phase: 'onload',
         flag: 'gpuTilemap',
@@ -512,7 +512,7 @@
         }
     });
 
-    FH.patch({
+    MV.patch({
         id: 'render.sprite-tint',
         phase: 'onload',
         kind: 'approximation',

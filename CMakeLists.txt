@@ -44,22 +44,22 @@ endif()
 # target_compile_options() appends *after* those, so an explicit -O2 here silently downgrades
 # the whole target. These are split because the two bodies of code want different trade-offs:
 #
-#  - FH_OPT_NATIVE  the hand-written C++ (renderer, Canvas2D LZ4 decode, tilemap, mixer) is
+#  - MV_OPT_NATIVE  the hand-written C++ (renderer, Canvas2D LZ4 decode, tilemap, mixer) is
 #                   tight pixel/sample loops that benefit from -O3.
-#  - FH_OPT_AOT     the 55 shermes-generated units are mostly calls into the VM, where -O3
+#  - MV_OPT_AOT     the 55 shermes-generated units are mostly calls into the VM, where -O3
 #                   mainly inflates code size; a Cortex-A9 has only a 32 KB I-cache, so -O2
 #                   is the safer default. Worth A/B-ing on device.
-set(FH_OPT_NATIVE "-O3" CACHE STRING "Optimisation level for the native C++ runtime")
-set(FH_OPT_AOT    "-O2" CACHE STRING "Optimisation level for the shermes-generated AOT units")
+set(MV_OPT_NATIVE "-O3" CACHE STRING "Optimisation level for the native C++ runtime")
+set(MV_OPT_AOT    "-O2" CACHE STRING "Optimisation level for the shermes-generated AOT units")
 
 # The VitaSDK compiler already defaults to the right CPU target for the Vita
 # (-march=armv7-a+simd -mtune=cortex-a9 -mfpu=neon -mfloat-abi=hard), so there is nothing to
 # add there -- but it also defaults to -mthumb. Thumb-2 is ~30% denser, which matters on a
 # Cortex-A9 with a 32 KB I-cache, and is usually within a few percent of ARM mode; ARM mode
 # can still win on compute-heavy code. Exposed as a knob to measure on device rather than
-# guess: cmake -DFH_ARM_MODE=ON.
-option(FH_ARM_MODE "Compile for ARM mode instead of the toolchain default Thumb-2" OFF)
-if(FH_ARM_MODE AND VITA)
+# guess: cmake -DMV_ARM_MODE=ON.
+option(MV_ARM_MODE "Compile for ARM mode instead of the toolchain default Thumb-2" OFF)
+if(MV_ARM_MODE AND VITA)
     add_compile_options(-marm)
 endif()
 
@@ -69,7 +69,7 @@ include("${AOT_JS_DIR}/aot_sources.cmake")
 add_library(aot_js STATIC ${AOT_JS_SOURCES})
 target_include_directories(aot_js PRIVATE ${HERMES_INCLUDE_DIRS})
 target_compile_definitions(aot_js PRIVATE NDEBUG)
-target_compile_options(aot_js PRIVATE ${FH_OPT_AOT} -w)
+target_compile_options(aot_js PRIVATE ${MV_OPT_AOT} -w)
 if(VITA)
     target_compile_options(aot_js PRIVATE -ffunction-sections -fdata-sections)
 endif()
@@ -77,7 +77,7 @@ endif()
 # --- stb_vorbis (compiled as C for fast Vita ARM decoding) ---
 add_library(stb_vorbis STATIC src/vendor/stb/stb_vorbis.c)
 target_include_directories(stb_vorbis PUBLIC src/vendor/stb)
-target_compile_options(stb_vorbis PRIVATE ${FH_OPT_NATIVE} -w)
+target_compile_options(stb_vorbis PRIVATE ${MV_OPT_NATIVE} -w)
 
 # --- Main runtime ---
 add_executable(fear_and_hunger
@@ -116,7 +116,7 @@ if(VITA)
     set(VITA_VERSION  "01.00")
 
     target_compile_definitions(fear_and_hunger PRIVATE PLATFORM_VITA=1 USE_LIBPNG=1)
-    target_compile_options(fear_and_hunger PRIVATE ${FH_OPT_NATIVE} -ffunction-sections -fdata-sections)
+    target_compile_options(fear_and_hunger PRIVATE ${MV_OPT_NATIVE} -ffunction-sections -fdata-sections)
     target_link_options(fear_and_hunger PRIVATE -Wl,--gc-sections -Wl,--wrap=memalign -Wl,--wrap=free -Wl,--wrap=invoke_splashscreen)
     find_package(SDL2 REQUIRED)
     target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIRS})

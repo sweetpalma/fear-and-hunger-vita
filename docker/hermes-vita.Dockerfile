@@ -1,5 +1,4 @@
 # Static Hermes AOT + PS Vita cross-compilation toolchain image
-# Build: docker build -f docker/hermes-vita.Dockerfile -t fh-hermes-vita .
 FROM vitasdk/vitasdk:latest
 
 ARG HERMES_COMMIT=4ec7194160be9ba7588ad76c7e817d0b1cd813b8

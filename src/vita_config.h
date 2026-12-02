@@ -4,7 +4,7 @@
 
 // Centralized runtime memory, cache, and threading budgets (especially for PS Vita's ~256 MB user RAM).
 // Keep docs/ARCHITECTURE.md in sync when tuning these values.
-namespace fh_config {
+namespace mv_config {
 
 constexpr size_t kKiB = 1024;
 constexpr size_t kMiB = 1024 * 1024;
@@ -57,4 +57,4 @@ constexpr int    kImageCacheKeepOthers     =  16;   // Non-tileset entries kept 
 constexpr int    kImageCacheKeepTilesets   =   8;   // Recent tilesets pinned across room transitions
 constexpr double kImageCacheLimitPix       = 6000000.0; // ImageCache.limit (6 MPix)
 
-} // namespace fh_config
+} // namespace mv_config
