@@ -247,19 +247,28 @@
 					}
 					// For stationary visible events, update screen X/Y every frame (smooth scrolling)
 					// and full bitmap/frame/animation logic every 2nd frame (animated) or 4th frame (static).
+					// Always take the full path immediately if the event's graphic/direction/pattern changed
+					// (e.g. picking up a mushroom or opening a door), and phase by Graphics.frameCount
+					// (NOT a per-sprite counter, which aliases with even sprite counts and starves sprites!).
 					if (!justAppeared && !ch.isMoving() && !ch.isJumping() && noAnim &&
-						!ch._balloonId && !ch._animationId) {
+						!ch._balloonId && !ch._animationId &&
+						this._characterName === ch._characterName &&
+						this._characterIndex === ch._characterIndex &&
+						this._tileId === ch._tileId &&
+						this._mvDir === ch._direction &&
+						this._mvPat === ch._pattern) {
 						var mask = ch._stepAnime ? 1 : 3;
-						if (((ch._eventId + (++_sprCharTick)) & mask) !== 0) {
+						var tick = _offThrottle ? MVGraphics.frameCount : (++_sprCharTick);
+						if (((ch._eventId + tick) & mask) !== 0) {
 							if (!map.isLoopHorizontal() && !map.isLoopVertical()) {
 								var tw = map.tileWidth();
 								var th = map.tileHeight();
 								var sy = (ch._tileId > 0 || ch._isObjectCharacter) ? 0 : 6;
-								this.x = Math.round(dx * tw + tw * 0.5);
-								this.y = Math.round(dy * th + th - sy);
+								this.position.x = Math.round(dx * tw + tw * 0.5);
+								this.position.y = Math.round(dy * th + th - sy);
 							} else {
-								this.x = ch.screenX();
-								this.y = ch.screenY();
+								this.position.x = ch.screenX();
+								this.position.y = ch.screenY();
 							}
 							return;
 						}
@@ -267,6 +276,10 @@
 				}
 				this._vitaInited = true;
 				_origSprCharUpdate.call(this);
+				if (ch) {
+					this._mvDir = ch._direction;
+					this._mvPat = ch._pattern;
+				}
 			};
 		}
 	});
@@ -299,7 +312,8 @@
 			global.Tilemap.prototype._compareChildOrder = function(a, b) {
 				var az = +a.z || 0, bz = +b.z || 0;
 				if (az !== bz) return az - bz;
-				var ay = +a.y || 0, by = +b.y || 0;
+				var ay = +(a.position ? a.position.y : a.y) || 0;
+				var by = +(b.position ? b.position.y : b.y) || 0;
 				if (ay !== by) return ay - by;
 				return (+a.spriteId || 0) - (+b.spriteId || 0);
 			};
@@ -314,6 +328,7 @@
 		patches: [
 			'Tilemap.prototype._createLayers',
 			'Tilemap.prototype.setData',
+			'Tilemap.prototype.update',
 			'Tilemap.prototype.updateTransform',
 			'Tilemap.prototype._paintAllTiles',
 			'Tilemap.prototype._updateLayerPositions'
@@ -340,6 +355,29 @@
 				if (this.flags) {
 					this._gpuFlagsRef = this.flags;
 					__native.tilemapSetFlags(this.flags);
+				}
+			};
+			var MVGraphics = global.Graphics;
+			var _hasFc = !!(MVGraphics && typeof MVGraphics.frameCount === 'number');
+			global.Tilemap.prototype.update = function() {
+				this.animationCount++;
+				this.animationFrame = Math.floor(this.animationCount / 30);
+				var ch = this.children;
+				var fc = _hasFc ? MVGraphics.frameCount : 0;
+				for (var i = 0, len = ch.length; i < len; i++) {
+					var c = ch[i];
+					if (!c) continue;
+					// Skip off-screen Sprite_Characters at the loop level (avoids ~100+ JS calls/f).
+					if (c._fhOffScreen && _hasFc && c._character &&
+						((c._character._eventId + fc) & 3) !== 0) {
+						continue;
+					}
+					if (c.update) c.update();
+				}
+				if ((this.animationCount & 63) === 0 && this.bitmaps) {
+					for (var b = 0, blen = this.bitmaps.length; b < blen; b++) {
+						if (this.bitmaps[b]) this.bitmaps[b].touch();
+					}
 				}
 			};
 			global.Tilemap.prototype.updateTransform = function() {

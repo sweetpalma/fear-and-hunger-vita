@@ -132,14 +132,21 @@
 		for (var i = 0; i < removed.length; i++) removed[i].parent = null;
 		return removed;
 	};
-	Container.prototype.updateTransform = function() {
-		for (var i = 0; i < this.children.length; i++) {
-			var c = this.children[i];
-			if (c && c.visible && typeof c.updateTransform === 'function') {
-				c.updateTransform();
+	function _baseUpdateTransform() {
+		var ch = this.children;
+		for (var i = 0, len = ch.length; i < len; i++) {
+			var c = ch[i];
+			if (!c || !c.visible) continue;
+			if (c._isWindow && c.openness <= 0) continue;
+			var fn = c.updateTransform;
+			if (fn === _baseUpdateTransform) {
+				if (c.children && c.children.length > 0) fn.call(c);
+			} else if (typeof fn === 'function') {
+				fn.call(c);
 			}
 		}
-	};
+	}
+	Container.prototype.updateTransform = _baseUpdateTransform;
 	Container.prototype.renderCanvas = function() {};
 	Container.prototype.renderWebGL = function() {};
 	Container.prototype.on = function() { return this; };
@@ -160,6 +167,7 @@
 	}
 	Sprite.prototype = Object.create(Container.prototype);
 	Sprite.prototype.constructor = Sprite;
+	Sprite.prototype._mvType = 1;
 	Object.defineProperty(Sprite.prototype, 'width', {
 		get: function() { return Math.abs(this.scale.x) * (this.texture ? this.texture.frame.width : 0); },
 		set: function(v) {
@@ -188,6 +196,7 @@
 	}
 	TilingSprite.prototype = Object.create(Sprite.prototype);
 	TilingSprite.prototype.constructor = TilingSprite;
+	TilingSprite.prototype._mvType = 2;
 	Object.defineProperty(TilingSprite.prototype, 'width', {
 		get: function() { return this._tileWidth; },
 		set: function(v) { this._tileWidth = v; }
@@ -208,6 +217,7 @@
 	}
 	Graphics.prototype = Object.create(Container.prototype);
 	Graphics.prototype.constructor = Graphics;
+	Graphics.prototype._mvType = 3;
 	Graphics.prototype.clear = function() { this._shapes = []; this.graphicsData = []; return this; };
 	Graphics.prototype.beginFill = function(color, alpha) {
 		this._fillColor = color || 0;
@@ -295,15 +305,18 @@
 
 	function _renderNode(node, px, py, sx, sy, alpha) {
 		if (!node || !node.visible) return;
-		if (typeof global.Window === 'function' && node instanceof global.Window && node.openness <= 0) return;
-		if (node.scale && (Math.abs(node.scale.x) < 1e-4 || Math.abs(node.scale.y) < 1e-4)) return;
+		if (node._isWindow && node.openness <= 0) return;
+		var sc = node.scale;
+		if (sc && (Math.abs(sc.x) < 1e-4 || Math.abs(sc.y) < 1e-4)) return;
 		var curAlpha = alpha * (node.alpha === undefined ? 1 : node.alpha);
 		if (curAlpha <= 0.001) return;
 
-		var nx = px + (node.x || 0) * sx - (node.pivot ? node.pivot.x * sx : 0);
-		var ny = py + (node.y || 0) * sy - (node.pivot ? node.pivot.y * sy : 0);
-		var nsx = sx * (node.scale ? node.scale.x : 1);
-		var nsy = sy * (node.scale ? node.scale.y : 1);
+		var pos = node.position;
+		var piv = node.pivot;
+		var nx = px + (pos ? pos.x : (node.x || 0)) * sx - (piv ? piv.x * sx : 0);
+		var ny = py + (pos ? pos.y : (node.y || 0)) * sy - (piv ? piv.y * sy : 0);
+		var nsx = sx * (sc ? sc.x : 1);
+		var nsy = sy * (sc ? sc.y : 1);
 
 		// GPU Tilemap layer (bypasses 912x720 software Tilemap canvases completely)
 		if (node._gpuTileLayer !== undefined && node._tilemap) {
@@ -344,8 +357,9 @@
 			node._renderGpuLights();
 			return;
 		}
+		var mt = node._mvType;
 		// Graphics shapes (e.g. ScreenSprite fade)
-		if (node instanceof Graphics && node._shapes.length > 0 && !node.isMask) {
+		if (mt === 3 && node._shapes.length > 0 && !node.isMask) {
 			_flushSpriteBatch();
 			for (var s = 0; s < node._shapes.length; s++) {
 				var sh = node._shapes[s];
@@ -357,7 +371,7 @@
 			}
 		}
 		// TilingSprite
-		else if (node instanceof TilingSprite && node.texture && node.texture.baseTexture && node.texture.baseTexture.source) {
+		else if (mt === 2 && node.texture && node.texture.baseTexture && node.texture.baseTexture.source) {
 			var src = node.texture.baseTexture.source;
 			var fr = node.texture.frame;
 			if (src._id && fr.width > 1 && fr.height > 1) {
@@ -381,7 +395,7 @@
 			}
 		}
 		// Regular Sprite
-		else if (node instanceof Sprite && node.texture && node.texture.baseTexture && node.texture.baseTexture.source) {
+		else if (mt === 1 && node.texture && node.texture.baseTexture && node.texture.baseTexture.source) {
 			var src2 = node.texture.baseTexture.source;
 			var fr2 = node.texture.frame;
 			if (src2._id && fr2.width > 0 && fr2.height > 0) {
