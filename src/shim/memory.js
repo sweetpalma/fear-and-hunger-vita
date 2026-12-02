@@ -116,9 +116,10 @@
                         var needGc = false;
                         if (fromName !== 'none' && fromName !== 'Scene_Boot') {
                             var battleXfer = (fromName === 'Scene_Battle' || toName === 'Scene_Battle');
+                            var titleReturn = (toName === 'Scene_Title' && fromName !== 'Scene_PretitleMap');
                             var mapXfer = (fromName === 'Scene_Map' && toName === 'Scene_Map');
-                            var canvasLimit = mapXfer ? 28 : 36;
-                            if (battleXfer || __native.memUsageMB() > 36 || __native.canvasStats().mb > canvasLimit) {
+                            var canvasLimit = mapXfer ? 20 : 28;
+                            if (battleXfer || titleReturn || __native.memUsageMB() > 36 || __native.canvasStats().mb > canvasLimit) {
                                 needGc = true;
                             }
                         }

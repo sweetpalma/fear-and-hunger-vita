@@ -139,6 +139,8 @@
         }
     });
 
+    var _clearVitaMapCache = null;
+
     FH.patch({
         id: 'data.map-cache',
         phase: 'onload',
@@ -150,6 +152,10 @@
         if (typeof DataManager !== 'undefined' && DataManager.loadMapData) {
             var _vitaMapCache = {};
             var _vitaMapOrder = [];
+            _clearVitaMapCache = function() {
+                _vitaMapCache = {};
+                _vitaMapOrder = [];
+            };
             var _msPROF = !!FH.flags.profile;
             var _mapScripts = _fhByteLru((+FH.flags.mapScriptCacheKB || 1536) * 1024);
             function _attachLazyMapScripts(mapTag, mapObj) {
@@ -240,6 +246,7 @@
             'DataManager.loadGlobalInfo',
             'DataManager.saveGlobalInfo',
             'DataManager.saveGameWithoutRescue',
+            'DataManager.loadGameWithoutRescue',
             'StorageManager.localFileDirectoryPath',
             'StorageManager.localFileExists',
             'StorageManager.saveToLocalFile',
@@ -265,6 +272,18 @@
                 _vitaGlobalInfoCache = info;
                 return _origSaveGlobalInfo.call(this, info);
             };
+            if (DataManager.loadGameWithoutRescue) {
+                var _origLoadGameWithoutRescue = DataManager.loadGameWithoutRescue;
+                DataManager.loadGameWithoutRescue = function(savefileId) {
+                    if (_clearVitaMapCache) _clearVitaMapCache();
+                    if (this.isThisGameFile(savefileId)) {
+                        // Drop old $game* graphs and collect before JsonEx.parse allocates the loaded save.
+                        this.createGameObjects();
+                        __native.gc();
+                    }
+                    return _origLoadGameWithoutRescue.call(this, savefileId);
+                };
+            }
             if (typeof StorageManager !== 'undefined') {
                 // Save directly into __native.saveDir() instead of www/save/,
                 // with transparent read fallback to www/save/ so existing saves remain accessible.

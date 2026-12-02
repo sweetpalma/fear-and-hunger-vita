@@ -19,19 +19,19 @@
 #include <malloc.h>
 #include <mutex>
 // Vita default main thread stack is only 256 KB.
-// Reserve 4 MB stack and 120 MB newlib heap (Hermes GC gets its own dedicated 48 MB sceKernelAllocMemBlock pool
+// Reserve 4 MB stack and 104 MB newlib heap (Hermes GC gets its own dedicated 64 MB sceKernelAllocMemBlock pool
 // allocated at the very start of main() before vitaGL/GXM initializes).
-int _newlib_heap_size_user = 120 * 1024 * 1024;
+int _newlib_heap_size_user = 104 * 1024 * 1024;
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 
 // Suppress vitaGL's built-in boot splashscreen (precompiled into vitasdk's libvitaGL.a)
 extern "C" void __wrap_invoke_splashscreen(void) {}
 
-// Dedicated 48 MB OS memblock pool for 4 MB-aligned Hermes HadesGC segments via --wrap=memalign/--wrap=free.
+// Dedicated 64 MB OS memblock pool for 4 MB-aligned Hermes HadesGC segments via --wrap=memalign/--wrap=free.
 // Completely isolated from newlib dlmalloc so Canvas2D allocations can NEVER fragment Hermes GC segments!
 namespace {
 constexpr size_t kHermesSegSize = 4 * 1024 * 1024;
-constexpr size_t kHermesMaxSegs = 12; // 48 MB usable (matches GCConfig::withMaxHeapSize(48 MB))
+constexpr size_t kHermesMaxSegs = 16; // 64 MB usable (matches GCConfig::withMaxHeapSize(64 MB))
 
 std::mutex g_hermes_pool_mu;
 uintptr_t g_hermes_pool_base = 0;
@@ -40,7 +40,7 @@ bool g_hermes_slot_used[kHermesMaxSegs] = {};
 
 void ensure_hermes_pool() {
     if (g_hermes_pool_base != 0) return;
-    const size_t try_segs[] = { 12, 10, 8 };
+    const size_t try_segs[] = { 16, 14, 12, 10, 8 };
     for (size_t n : try_segs) {
         size_t pool_bytes = (n + 1) * kHermesSegSize;
         SceUID uid = sceKernelAllocMemBlock("HermesHeap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, pool_bytes, nullptr);
