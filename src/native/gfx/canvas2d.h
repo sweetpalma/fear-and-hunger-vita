@@ -77,6 +77,7 @@ public:
 	bool ensure_pixels_loaded() const;
 	void unload_cpu_pixels() const;
 	void adjust_tone(int r, int g, int b);
+	void rotate_hue(int offset);
 
 	// State
 	void save();

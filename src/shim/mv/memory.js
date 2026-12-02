@@ -177,6 +177,7 @@
 			'Bitmap.prototype.height',
 			'Bitmap.prototype.blur',
 			'Bitmap.prototype.adjustTone',
+			'Bitmap.prototype.rotateHue',
 			'Bitmap.prototype.blt',
 			'Bitmap.prototype.bltImage',
 			'Bitmap.prototype._createCanvas'
@@ -212,6 +213,17 @@
 						var cid = (this.__canvas && this.__canvas._id) || (this._image && this._image._id) || 0;
 						if (cid > 0) {
 							__native.canvasAdjustTone(cid, r | 0, g | 0, b | 0);
+							this._setDirty();
+						}
+					}
+				};
+			}
+			if (global.Bitmap.prototype.rotateHue && typeof __native.canvasRotateHue === 'function') {
+				global.Bitmap.prototype.rotateHue = function(offset) {
+					if (offset && this.width > 0 && this.height > 0) {
+						var cid = (this.__canvas && this.__canvas._id) || (this._image && this._image._id) || 0;
+						if (cid > 0) {
+							__native.canvasRotateHue(cid, offset | 0);
 							this._setDirty();
 						}
 					}

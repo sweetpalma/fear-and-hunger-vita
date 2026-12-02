@@ -1332,3 +1332,74 @@ void Canvas2D::adjust_tone(int r, int g, int b) {
 	}
 	mark_all_dirty();
 }
+
+static inline void rotate_rgb_hue(uint8_t& r_u8, uint8_t& g_u8, uint8_t& b_u8, float offset) {
+	int ri = r_u8, gi = g_u8, bi = b_u8;
+	if (ri == gi && gi == bi) return;
+	int cmin = std::min(ri, std::min(gi, bi));
+	int cmax = std::max(ri, std::max(gi, bi));
+	int delta = cmax - cmin;
+	float fdelta = static_cast<float>(delta);
+	float h;
+	if (ri == cmax) {
+		h = 60.0f * std::fmod((gi - bi) / fdelta + 6.0f, 6.0f);
+	} else if (gi == cmax) {
+		h = 60.0f * ((bi - ri) / fdelta + 2.0f);
+	} else {
+		h = 60.0f * ((ri - gi) / fdelta + 4.0f);
+	}
+	h += offset;
+	if (h >= 360.0f) h -= 360.0f;
+	if (h < 0.0f) h += 360.0f;
+
+	float x = fdelta * (1.0f - std::fabs(std::fmod(h * (1.0f / 60.0f), 2.0f) - 1.0f));
+	uint8_t m = static_cast<uint8_t>(cmin);
+	uint8_t cm = static_cast<uint8_t>(cmax);
+	uint8_t xm = clamp_u8(static_cast<int>(cmin + x));
+	if (h < 60.0f)       { r_u8 = cm; g_u8 = xm; b_u8 = m;  }
+	else if (h < 120.0f) { r_u8 = xm; g_u8 = cm; b_u8 = m;  }
+	else if (h < 180.0f) { r_u8 = m;  g_u8 = cm; b_u8 = xm; }
+	else if (h < 240.0f) { r_u8 = m;  g_u8 = xm; b_u8 = cm; }
+	else if (h < 300.0f) { r_u8 = xm; g_u8 = m;  b_u8 = cm; }
+	else                 { r_u8 = cm; g_u8 = m;  b_u8 = xm; }
+}
+
+void Canvas2D::rotate_hue(int offset) {
+	offset = ((offset % 360) + 360) % 360;
+	if (offset == 0 || width_ <= 0 || height_ <= 0) return;
+	if (is_empty_transparent()) return;
+	if (!ensure_pixels_loaded()) return;
+	source_path_.clear(); // Becoming mutable
+	float foffset = static_cast<float>(offset);
+	size_t count = static_cast<size_t>(phys_width_) * static_cast<size_t>(phys_height_);
+	if (format_ == PixelFormat::RGBA8888) {
+		uint8_t* p = pixels_.data();
+		for (size_t i = 0; i < count; ++i, p += 4) {
+			if (p[3] == 0) continue;
+			rotate_rgb_hue(p[0], p[1], p[2], foffset);
+		}
+	} else if (format_ == PixelFormat::RGB565) {
+		uint16_t* p = reinterpret_cast<uint16_t*>(pixels_.data());
+		for (size_t i = 0; i < count; ++i) {
+			uint16_t v = p[i];
+			uint8_t r8 = static_cast<uint8_t>(((v >> 11) & 0x1F) << 3);
+			uint8_t g8 = static_cast<uint8_t>(((v >> 5) & 0x3F) << 2);
+			uint8_t b8 = static_cast<uint8_t>((v & 0x1F) << 3);
+			rotate_rgb_hue(r8, g8, b8, foffset);
+			p[i] = static_cast<uint16_t>(((r8 >> 3) << 11) | ((g8 >> 2) << 5) | (b8 >> 3));
+		}
+	} else if (format_ == PixelFormat::RGBA4444) {
+		uint16_t* p = reinterpret_cast<uint16_t*>(pixels_.data());
+		for (size_t i = 0; i < count; ++i) {
+			uint16_t v = p[i];
+			uint16_t a4 = v & 0x0F;
+			if (a4 == 0) continue;
+			uint8_t r8 = static_cast<uint8_t>(((v >> 12) & 0x0F) * 17);
+			uint8_t g8 = static_cast<uint8_t>(((v >> 8) & 0x0F) * 17);
+			uint8_t b8 = static_cast<uint8_t>(((v >> 4) & 0x0F) * 17);
+			rotate_rgb_hue(r8, g8, b8, foffset);
+			p[i] = static_cast<uint16_t>(((r8 >> 4) << 12) | ((g8 >> 4) << 8) | ((b8 >> 4) << 4) | a4);
+		}
+	}
+	mark_all_dirty();
+}

@@ -294,6 +294,14 @@ void install_canvas_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* s
 		}
 		return jsi::Value::undefined();
 	});
+
+	bind_fn(rt, native, "canvasRotateHue", 2, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+		if (count < 2) return jsi::Value::undefined();
+		if (auto* c = self->get_canvas(to_i32(rt, args[0]))) {
+			c->rotate_hue(to_i32(rt, args[1]));
+		}
+		return jsi::Value::undefined();
+	});
 }
 
 } // namespace mv_jsi
