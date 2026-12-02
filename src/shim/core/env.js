@@ -26,6 +26,10 @@
 	// --- Compiled Function Cache (avoids re-parsing/compiling event scripts & formulas every frame) ---
 	var _mvFnCache = Object.create(null);
 	var _mvFnCount = 0;
+	MV.cache.register('fnCache', 'session', function() {
+		_mvFnCache = Object.create(null);
+		_mvFnCount = 0;
+	});
 	global.__mvFn = function(paramsKey, body) {
 		var key = paramsKey + '\0' + body;
 		var fn = _mvFnCache[key];

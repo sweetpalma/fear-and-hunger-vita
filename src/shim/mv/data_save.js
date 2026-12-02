@@ -2,58 +2,6 @@
 	// data_save.js - lazy database/map loading and save serialisation
 	// ===================================================================
 
-	// Byte-budgeted LRU for the lazy script caches.
-	//
-	// The caches these replace were capped by entry count and only appended on a
-	// miss, never reordered on a hit -- so they were FIFO queues, and a hot entry
-	// was evicted as readily as a cold one. Both caps also sat below the working
-	// set: the map script cache held 96 entries against 125-185 split events per
-	// dense map (Map166 is 185), and the common event cache held 128 against 315.
-	// Game_Event.updateParallel and Game_CommonEvent.update both re-read .list
-	// every time their interpreter finishes its list, so an evicted entry is
-	// re-read from the PAK and re-parsed, over and over. With entries like
-	// Map183 event #9 (83 KB) and CE#41 (108 KB) that is a multi-frame stall.
-	//
-	// Counting bytes instead of entries bounds RAM honestly while letting a whole
-	// map's worth of small scripts stay resident. get() is O(1); the O(n) scan for
-	// the eviction victim only runs on a miss, which has already paid for a file
-	// read and a JSON.parse.
-	function _mvByteLru(budgetBytes) {
-		var map = Object.create(null);
-		var bytes = 0;
-		var tick = 0;
-		return {
-			get: function(key) {
-				var e = map[key];
-				if (e === undefined) return undefined;
-				e.t = ++tick;
-				return e.v;
-			},
-			put: function(key, value, b) {
-				var prev = map[key];
-				if (prev !== undefined) bytes -= prev.b;
-				map[key] = { v: value, b: b, t: ++tick };
-				bytes += b;
-				while (bytes > budgetBytes) {
-					var oldKey = null;
-					var oldTick = Infinity;
-					for (var k in map) {
-						if (map[k].t < oldTick) {
-							oldTick = map[k].t;
-							oldKey = k;
-						}
-					}
-					// Never evict the entry just inserted: a single script larger
-					// than the whole budget would otherwise be dropped immediately
-					// and re-read on the very next access.
-					if (oldKey === null || oldKey === String(key)) break;
-					bytes -= map[oldKey].b;
-					delete map[oldKey];
-				}
-			}
-		};
-	}
-
 	MV.patch({
 		id: 'data.lazy-db',
 		phase: 'onload',
@@ -69,23 +17,19 @@
 					var meta = JSON.parse(__native.readText('data/Troops_meta.json'));
 					var backing = new Array(meta.length);
 					backing[0] = null;
-					var cacheKeys = [];
-					var cacheMap = {};
+					var troopCache = MV.cache.countLru(8);
+					MV.cache.register('troops', 'session', troopCache.clear);
 					global[name] = new Proxy(backing, {
 						get: function(target, prop, receiver) {
 							if (typeof prop === 'string' && /^\d+$/.test(prop)) {
 								var idx = parseInt(prop, 10);
 								if (idx <= 0 || idx >= meta.length) return null;
-								if (Object.prototype.hasOwnProperty.call(cacheMap, idx)) return cacheMap[idx];
+								var cached = troopCache.get(idx);
+								if (cached !== undefined) return cached;
 								var raw = __native.readText('data/troops/' + idx + '.json');
 								if (!raw) return null;
 								var obj = JSON.parse(raw);
-								cacheMap[idx] = obj;
-								cacheKeys.push(idx);
-								if (cacheKeys.length > 8) {
-									var evict = cacheKeys.shift();
-									delete cacheMap[evict];
-								}
+								troopCache.put(idx, obj);
 								return obj;
 							}
 							return Reflect.get(target, prop, receiver);
@@ -99,7 +43,8 @@
 				if (src === 'CommonEvents.json' && __native.fileExists('data/CommonEvents_meta.json')) {
 					var ceMeta = JSON.parse(__native.readText('data/CommonEvents_meta.json'));
 					var cePROF = !!MV.flags.profile;
-					var ceCache = _mvByteLru((+MV.flags.commonEventCacheKB || 2048) * 1024);
+					var ceCache = MV.cache.byteLru((+MV.flags.commonEventCacheKB || 2048) * 1024);
+					MV.cache.register('commonEvents', 'session', ceCache.clear);
 					var ceArr = new Array(ceMeta.length);
 					for (var i = 0; i < ceMeta.length; i++) {
 						if (!ceMeta[i]) {
@@ -139,8 +84,6 @@
 		}
 	});
 
-	var _clearVitaMapCache = null;
-
 	MV.patch({
 		id: 'data.map-cache',
 		phase: 'onload',
@@ -150,14 +93,11 @@
 	}, function () {
 		// LRU cache of the last 4 parsed $dataMap objects + lazy on-demand map event command lists
 		if (typeof DataManager !== 'undefined' && DataManager.loadMapData) {
-			var _vitaMapCache = {};
-			var _vitaMapOrder = [];
-			_clearVitaMapCache = function() {
-				_vitaMapCache = {};
-				_vitaMapOrder = [];
-			};
+			var _vitaMapCache = MV.cache.countLru(4);
+			MV.cache.register('maps', 'session', _vitaMapCache.clear);
 			var _msPROF = !!MV.flags.profile;
-			var _mapScripts = _mvByteLru((+MV.flags.mapScriptCacheKB || 1536) * 1024);
+			var _mapScripts = MV.cache.byteLru((+MV.flags.mapScriptCacheKB || 1536) * 1024);
+			MV.cache.register('mapScripts', 'session', _mapScripts.clear);
 			function _attachLazyMapScripts(mapTag, mapObj) {
 				if (!mapObj || !mapObj.events) return;
 				for (var i = 0; i < mapObj.events.length; i++) {
@@ -204,11 +144,9 @@
 			var _origLoadMapData = DataManager.loadMapData;
 			DataManager.loadMapData = function(mapId) {
 				if (mapId > 0) {
-					if (Object.prototype.hasOwnProperty.call(_vitaMapCache, mapId)) {
-						var idx = _vitaMapOrder.indexOf(mapId);
-						if (idx >= 0) _vitaMapOrder.splice(idx, 1);
-						_vitaMapOrder.push(mapId);
-						global.$dataMap = _vitaMapCache[mapId];
+					var cachedMap = _vitaMapCache.get(mapId);
+					if (cachedMap !== undefined) {
+						global.$dataMap = cachedMap;
 						return;
 					}
 					var t0 = __native.now();
@@ -220,12 +158,7 @@
 						_attachLazyMapScripts(mapTag, obj);
 						global.$dataMap = obj;
 						DataManager.onLoad(obj);
-						_vitaMapCache[mapId] = obj;
-						_vitaMapOrder.push(mapId);
-						if (_vitaMapOrder.length > 4) {
-							var evictId = _vitaMapOrder.shift();
-							delete _vitaMapCache[evictId];
-						}
+						_vitaMapCache.put(mapId, obj);
 						var dt = __native.now() - t0;
 						if (dt > 50) {
 							console.log('MapLoad (' + filename + '): ' + dt.toFixed(0) + 'ms');
@@ -275,11 +208,10 @@
 			if (DataManager.loadGameWithoutRescue) {
 				var _origLoadGameWithoutRescue = DataManager.loadGameWithoutRescue;
 				DataManager.loadGameWithoutRescue = function(savefileId) {
-					if (_clearVitaMapCache) _clearVitaMapCache();
 					if (this.isThisGameFile(savefileId)) {
-						// Drop old $game* graphs and collect before JsonEx.parse allocates the loaded save.
+						// Drop old $game* graphs, clear session caches, and collect before JsonEx.parse.
 						this.createGameObjects();
-						__native.gc();
+						MV.gc.onSaveLoad();
 					}
 					return _origLoadGameWithoutRescue.call(this, savefileId);
 				};

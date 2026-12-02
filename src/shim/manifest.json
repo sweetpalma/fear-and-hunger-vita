@@ -11,6 +11,7 @@
 	],
 	"modules": [
 		{ "file": "registry.js", "tags": ["core"], "role": "patch registry, phases and feature flags" },
+		{ "file": "core/cache.js", "tags": ["core"], "role": "centralized JS cache registry, LRU helpers, and GC control" },
 		{ "file": "core/env.js", "tags": ["core"], "role": "browser globals, timers, input, require, XHR, native entry points" },
 		{ "file": "core/canvas.js", "tags": ["core"], "role": "Canvas2D, Image, document and script loading" },
 		{ "file": "core/pixi.js", "tags": ["core"], "role": "native-backed PixiJS v4 replacement" },

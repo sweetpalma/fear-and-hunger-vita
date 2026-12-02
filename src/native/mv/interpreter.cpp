@@ -219,8 +219,9 @@ void GameInterpreter::shutdown_jsi() {
 // =========================================================================
 
 void GameInterpreter::reset_state() {
+	// Only clear mutable state mirrors; compiled_lists_ holds immutable static event JSON
+	// and must survive new-game/load resets so cached JS list._mvLid IDs stay valid.
 	clear_switches_and_vars();
-	clear_compiled_lists();
 }
 
 void GameInterpreter::clear_switches_and_vars() {
@@ -246,7 +247,8 @@ void GameInterpreter::invalidate_all_actors() {
 
 void GameInterpreter::clear_compiled_lists() {
 	compiled_lists_.clear();
-	next_list_id_ = 1;
+	// Keep next_list_id_ monotonic so evicted JS list._mvLid values can never collide
+	// with newly compiled lists.
 }
 
 void GameInterpreter::set_plugin_override(int code) {
@@ -2689,6 +2691,13 @@ int GameInterpreter::run(jsi::Runtime& rt, jsi::Object& interp, int list_id, dou
 	const CompiledList* compiled = nullptr;
 	if (list_id > 0) {
 		auto it = compiled_lists_.find(list_id);
+		if (it == compiled_lists_.end()) {
+			int new_id = compile_list(rt, list_obj);
+			if (new_id > 0) {
+				list_obj.setProperty(rt, "_mvLid", jsi::Value(new_id));
+				it = compiled_lists_.find(new_id);
+			}
+		}
 		if (it != compiled_lists_.end()) {
 			compiled = &it->second;
 		}
@@ -2807,6 +2816,13 @@ bool GameInterpreter::execute_single(jsi::Runtime& rt, jsi::Object& interp, int 
 	const CompiledList* compiled = nullptr;
 	if (list_id > 0) {
 		auto it = compiled_lists_.find(list_id);
+		if (it == compiled_lists_.end()) {
+			int new_id = compile_list(rt, list_obj);
+			if (new_id > 0) {
+				list_obj.setProperty(rt, "_mvLid", jsi::Value(new_id));
+				it = compiled_lists_.find(new_id);
+			}
+		}
 		if (it != compiled_lists_.end()) {
 			compiled = &it->second;
 		}

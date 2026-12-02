@@ -2,24 +2,16 @@
 	// memory.js - scene teardown, image cache, Bitmap/Window RAM
 	// ===================================================================
 
-	var _memCfg = (typeof __native.memoryConfig === 'function') ? __native.memoryConfig() : null;
-	var _GC_JS_HEAP_MB        = (_memCfg && _memCfg.gcJsHeapMB > 0)        ? _memCfg.gcJsHeapMB        : 36;
-	var _GC_CANVAS_MAP_MB     = (_memCfg && _memCfg.gcCanvasMapMB > 0)     ? _memCfg.gcCanvasMapMB     : 20;
-	var _GC_CANVAS_UI_MB      = (_memCfg && _memCfg.gcCanvasUiMB > 0)      ? _memCfg.gcCanvasUiMB      : 28;
-	var _IMG_CACHE_KEEP       = (_memCfg && _memCfg.imageCacheKeep > 0)    ? _memCfg.imageCacheKeep    : 16;
-	var _IMG_CACHE_TILESETS   = (_memCfg && _memCfg.imageCacheTilesets > 0)? _memCfg.imageCacheTilesets: 8;
-	var _IMG_CACHE_LIMIT_PIX  = (_memCfg && _memCfg.imageCacheLimitPix > 0)? _memCfg.imageCacheLimitPix: 6 * 1000 * 1000;
-
 	MV.patch({
 		id: 'memory.image-cache',
 		phase: 'onload',
 		kind: 'transparent',
 		patches: ['ImageCache.limit']
 	}, function () {
-			// Safe LRU ImageCache: cap from vita_config.h and rely on GC (_gcHandle -> ~CanvasHandleState)
-			// to free native Canvas2D & VRAM only once no live Tilemap/Sprite references the Bitmap!
+			// Safe LRU ImageCache: cap from vita_config.h (via MV.gc.config) and rely on GC
+			// (_gcHandle -> ~CanvasHandleState) to free native Canvas2D & VRAM once unreferenced!
 			if (typeof global.ImageCache === 'function') {
-				global.ImageCache.limit = _IMG_CACHE_LIMIT_PIX;
+				global.ImageCache.limit = MV.gc.config.imageCacheLimitPix;
 			}
 	});
 
@@ -30,39 +22,6 @@
 		kind: 'transparent',
 		patches: ['SceneManager.changeScene']
 	}, function () {
-			function _trimImageCacheLRU(keepCount) {
-				if (typeof ImageManager === 'undefined' || !ImageManager._imageCache || !ImageManager._imageCache._items) return;
-				var items = ImageManager._imageCache._items;
-				var candidates = [];
-				var tilesetKeys = [];
-				for (var k in items) {
-					if (k.indexOf('img/system/') === -1) {
-						var it = items[k];
-						if (it && it.bitmap && (!ImageManager._imageCache._mustBeHeld || !ImageManager._imageCache._mustBeHeld(it))) {
-							if (k.indexOf('img/tilesets/') !== -1) {
-								tilesetKeys.push({ key: k, touch: it.touch || 0 });
-							} else {
-								candidates.push({ key: k, touch: it.touch || 0 });
-							}
-						}
-					}
-				}
-				// Keep recent tilesets pinned so walking between rooms never reloads tilesets,
-				// while keeping total Canvas2D RAM bounded on Vita.
-				if (tilesetKeys.length > _IMG_CACHE_TILESETS) {
-					tilesetKeys.sort(function(a, b) { return a.touch - b.touch; });
-					for (var t = 0; t < tilesetKeys.length - _IMG_CACHE_TILESETS; t++) {
-						delete items[tilesetKeys[t].key];
-					}
-				}
-				if (candidates.length <= keepCount) return;
-				candidates.sort(function(a, b) { return a.touch - b.touch; });
-				var toDrop = candidates.length - keepCount;
-				for (var i = 0; i < toDrop; i++) {
-					delete items[candidates[i].key];
-				}
-			}
-
 			function _destroyMutableBitmap(bmp) {
 				if (!bmp) return;
 				// Never destroy file-backed/cached Bitmaps (which have bmp._url)
@@ -118,23 +77,7 @@
 					var t1 = PROF ? __native.now() : 0;
 					this._scene = this._nextScene;
 					if (this._scene) {
-						if (typeof __native.canvasUnloadCpu === 'function') {
-							__native.canvasUnloadCpu();
-						}
-						var needGc = false;
-						if (fromName !== 'none' && fromName !== 'Scene_Boot') {
-							var battleXfer = (fromName === 'Scene_Battle' || toName === 'Scene_Battle');
-							var titleReturn = (toName === 'Scene_Title' && fromName !== 'Scene_PretitleMap');
-							var mapXfer = (fromName === 'Scene_Map' && toName === 'Scene_Map');
-							var canvasLimit = mapXfer ? _GC_CANVAS_MAP_MB : _GC_CANVAS_UI_MB;
-							if (battleXfer || titleReturn || __native.memUsageMB() > _GC_JS_HEAP_MB || __native.canvasStats().mb > canvasLimit) {
-								needGc = true;
-							}
-						}
-						if (needGc) {
-							_trimImageCacheLRU(_IMG_CACHE_KEEP);
-							__native.gc();
-						}
+						MV.gc.onSceneChange(fromName, toName);
 						var t2 = PROF ? __native.now() : 0;
 						_scProf.active = PROF;
 						_scProf.winBack = 0; _scProf.winFrame = 0; _scProf.drawText = 0; _scProf.blt = 0; _scProf.textCalls = 0;

@@ -65,6 +65,9 @@ Author-written frame counts stay uncompensated and so run at roughly half speed 
 
  - **[registry.js](../src/shim/registry.js):**
    - **Role:** `MV.patch` / `MV.run` / `MV.wrap`, phase execution, feature flags, duplicate-ownership detection.
+ - **[core/cache.js](../src/shim/core/cache.js):**
+   - **Role:** Centralized JS cache registry (`MV.cache.byteLru`, `countLru`, `register`, `clear`) and unified GC / memory reclaim (`MV.gc.collect`, `onSceneChange`, `onSaveLoad`, `trimImageCache`, `unloadCpu`).
+   - **Key Native Bridges (`__native.*`):** `gc`, `memUsageMB`, `memoryConfig`, `canvasStats`, `canvasUnloadCpu`
  - **[core/env.js](../src/shim/core/env.js):**
    - **Role:** Browser globals, timers, input events, `localStorage`, Node `require()`, `XMLHttpRequest`, compiled `Function` cache (`__mvFn`), and the three native entry points (`__patchRpgCore`, `__triggerOnload`, `__tickFrame`).
    - **Key Native Bridges (`__native.*`):** `log`, `error`, `now`, `saveDir`, `gameDir`, `readText`, `writeText`, `fileExists`, `mkdir`, `deleteFile`
@@ -81,8 +84,8 @@ Author-written frame counts stay uncompensated and so run at roughly half speed 
    - **Role:** Lazy database and map-script loaders, `$dataMap` LRU, plain-JSON chunked streaming saves, and the fast `JsonEx` encoder/decoder.
    - **Key Native Bridges (`__native.*`):** `readText`, `fileExists`, `saveDir`, `gameDir`, `writeOpen`, `writeChunk`, `writeClose`
  - **[mv/memory.js](../src/shim/mv/memory.js):**
-   - **Role:** Deterministic scene teardown + smart GC, `ImageCache` LRU trim, `Bitmap` zero-duplication overrides, GPU-scaled `Window._refreshBack`.
-   - **Key Native Bridges (`__native.*`):** `gc`, `memUsageMB`, `memoryConfig`, `canvasStats`, `canvasUnloadCpu`, `canvasDestroy`, `canvasAdjustTone`, `canvasRotateHue`
+   - **Role:** Deterministic scene teardown (delegating cache trim + GC to `MV.gc`), `ImageCache.limit`, `Bitmap` zero-duplication overrides, GPU-scaled `Window._refreshBack`.
+   - **Key Native Bridges (`__native.*`):** `canvasDestroy`, `canvasAdjustTone`, `canvasRotateHue`
  - **[mv/render.js](../src/shim/mv/render.js):**
    - **Role:** GPU `Tilemap` bridge, lazy `Sprite_Picture` / `Sprite_Character` creation, sprite culling/throttling, and native GPU tint.
    - **Key Native Bridges (`__native.*`):** `tilemapSetData`, `tilemapSetFlags`
@@ -102,6 +105,12 @@ Author-written frame counts stay uncompensated and so run at roughly half speed 
    - **Key Native Bridges (`__native.*`):** `now`, `memUsageMB`, `canvasStats`
 
 ## 4. Detailed Module Breakdown
+
+### [cache.js](../src/shim/core/cache.js)
+
+ - **LRU Primitives (`MV.cache.byteLru`, `MV.cache.countLru`):** Shared byte-budgeted and count-bounded LRU caches with `.get()`, `.put()`, and `.clear()`, used by `mv/data_save.js` (`troops`, `commonEvents`, `maps`, `mapScripts`).
+ - **Scoped Cache Registry (`MV.cache.register`, `MV.cache.clear`):** Modules register caches under `'session'` (`fnCache`, `troops`, `commonEvents`, `maps`, `mapScripts`), so returning to `Scene_Title` or loading a save clears all run-scoped caches in one call.
+ - **Centralized GC (`MV.gc`):** Single owner of `__native.gc()`, `__native.canvasUnloadCpu()`, `ImageManager._imageCache` LRU trimming, and `__native.memoryConfig()` thresholds, exposed via `MV.gc.onSceneChange(fromName, toName)` and `MV.gc.onSaveLoad()`.
 
 ### [env.js](../src/shim/core/env.js)
 
