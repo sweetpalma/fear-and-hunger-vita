@@ -81,8 +81,14 @@
 			};
 			WebAudio.prototype.play = function(loop, offset) {
 				this._playing = true;
-				if (this._soundId) {
-					__native.audioPlay(this._soundId, !!loop, this._volume * WebAudio._masterVolume, this._pitch, this._pan, offset || 0);
+				var vol = this._volume * WebAudio._masterVolume;
+				var played = this._soundId ? __native.audioPlay(this._soundId, !!loop, vol, this._pitch, this._pan, offset || 0) : false;
+				if (!played && this._url) {
+					// Sound ID was evicted from native mixer (e.g. rarely-used static SE like Save); reload and play
+					this._soundId = __native.audioLoad(this._url);
+					if (this._soundId) {
+						__native.audioPlay(this._soundId, !!loop, vol, this._pitch, this._pan, offset || 0);
+					}
 				}
 			};
 			WebAudio.prototype.stop = function() {

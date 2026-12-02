@@ -24,7 +24,7 @@ public:
 	void shutdown();
 
 	int load(const std::string& full_path);
-	void play(int id, bool loop, float volume, float pitch, float pan, float offset_sec);
+	bool play(int id, bool loop, float volume, float pitch, float pan, float offset_sec);
 	void stop(int id);
 	void update(int id, float volume, float pitch, float pan);
 	void unload(int id);

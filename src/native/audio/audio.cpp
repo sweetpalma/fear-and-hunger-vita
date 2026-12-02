@@ -483,8 +483,8 @@ int AudioEngine::load(const std::string& full_path) {
 	}
 }
 
-void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, float offset_sec) {
-	if (headless_) return;
+bool AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, float offset_sec) {
+	if (headless_) return true;
 
 	std::shared_ptr<StreamState> st;
 	platform::FileSlice slice;
@@ -494,11 +494,11 @@ void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 	{
 		std::lock_guard<std::mutex> lock(mu_);
 		auto it = sounds_.find(id);
-		if (it == sounds_.end() || !it->second) return;
+		if (it == sounds_.end() || !it->second) return false;
 		auto& s = *it->second;
 		is_streamed = s.is_streamed;
 		if (!is_streamed) {
-			if (!s.vorbis) return;
+			if (!s.vorbis) return false;
 			s.loop = loop;
 			s.volume = std::max(0.0f, std::min(2.0f, volume));
 			s.pitch = std::max(0.25f, std::min(4.0f, pitch));
@@ -515,7 +515,7 @@ void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 				s.played_frames = 0;
 			}
 			s.playing = true;
-			return;
+			return true;
 		}
 		// Pause consumer while we seek & prefill outside mu_
 		s.playing = false;
@@ -532,7 +532,7 @@ void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 		int err = 0;
 		if (!open_stream_state(slice, *fresh, ch, sr, err)) {
 			platform::log_error("AudioEngine::play reopen stream failed (%d)", err);
-			return;
+			return false;
 		}
 		st = std::move(fresh);
 		sample_rate = sr;
@@ -541,7 +541,7 @@ void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 	uint64_t start_frames = 0;
 	{
 		std::lock_guard<std::mutex> dec_lk(st->dec_mu);
-		if (!st->vorbis) return;
+		if (!st->vorbis) return false;
 		st->active.store(false, std::memory_order_relaxed);
 		st->closed.store(false, std::memory_order_relaxed);
 		st->loop.store(loop, std::memory_order_relaxed);
@@ -568,7 +568,7 @@ void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 		auto it = sounds_.find(id);
 		if (it == sounds_.end() || !it->second) {
 			st->close();
-			return;
+			return false;
 		}
 		auto& s = *it->second;
 		s.stream = st;
@@ -584,6 +584,7 @@ void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 		s.playing = true;
 	}
 	stream_cv_.notify_one();
+	return true;
 }
 
 void AudioEngine::stop(int id) {

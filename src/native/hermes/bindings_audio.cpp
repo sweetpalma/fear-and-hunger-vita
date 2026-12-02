@@ -11,15 +11,15 @@ void install_audio_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* se
 	});
 
 	bind_fn(rt, native, "audioPlay", 6, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
-		if (count < 6) return jsi::Value::undefined();
-		self->audio().play(
+		if (count < 6) return jsi::Value(false);
+		bool ok = self->audio().play(
 			to_i32(rt, args[0]),
 			to_bool(rt, args[1]),
 			static_cast<float>(to_num(rt, args[2], 1.0)),
 			static_cast<float>(to_num(rt, args[3], 1.0)),
 			static_cast<float>(to_num(rt, args[4], 0.0)),
 			static_cast<float>(to_num(rt, args[5], 0.0)));
-		return jsi::Value::undefined();
+		return jsi::Value(ok);
 	});
 
 	bind_fn(rt, native, "audioStop", 1, [self](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
