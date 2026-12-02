@@ -189,8 +189,8 @@
 	// TilingSprite
 	function TilingSprite(texture, width, height) {
 		Sprite.call(this, texture);
-		this._tileWidth = width || 100;
-		this._tileHeight = height || 100;
+		this._width = width || 100;
+		this._height = height || 100;
 		this.tilePosition = new Point(0, 0);
 		this.tileScale = new Point(1, 1);
 	}
@@ -198,12 +198,12 @@
 	TilingSprite.prototype.constructor = TilingSprite;
 	TilingSprite.prototype._mvType = 2;
 	Object.defineProperty(TilingSprite.prototype, 'width', {
-		get: function() { return this._tileWidth; },
-		set: function(v) { this._tileWidth = v; }
+		get: function() { return this._width; },
+		set: function(v) { this._width = v; }
 	});
 	Object.defineProperty(TilingSprite.prototype, 'height', {
-		get: function() { return this._tileHeight; },
-		set: function(v) { this._tileHeight = v; }
+		get: function() { return this._height; },
+		set: function(v) { this._height = v; }
 	});
 	PIXI.extras = { TilingSprite: TilingSprite, PictureTilingSprite: TilingSprite };
 
@@ -377,17 +377,35 @@
 			if (src._id && fr.width > 1 && fr.height > 1) {
 				var tw = fr.width * (node.tileScale ? node.tileScale.x : 1) * nsx;
 				var th = fr.height * (node.tileScale ? node.tileScale.y : 1) * nsy;
-				if (tw >= 4 && th >= 4) {
-					var ox = ((node.tilePosition.x * nsx) % tw + tw) % tw - tw;
-					var oy = ((node.tilePosition.y * nsy) % th + th) % th - th;
-					var totalW = node._tileWidth * nsx;
-					var totalH = node._tileHeight * nsy;
+				var totalW = (node._width || 0) * nsx;
+				var totalH = (node._height || 0) * nsy;
+				if (tw >= 4 && th >= 4 && totalW > 0 && totalH > 0) {
+					var ox = ((node.tilePosition.x * nsx) % tw + tw) % tw;
+					if (ox > 0) ox -= tw;
+					var oy = ((node.tilePosition.y * nsy) % th + th) % th;
+					if (oy > 0) oy -= th;
+					var invTw = fr.width / tw;
+					var invTh = fr.height / th;
+					var tsTint = node.tint === undefined ? 0xFFFFFF : node.tint;
+					var tsBlend = node.blendMode || 0;
 					for (var ty = oy; ty < totalH; ty += th) {
+						var y0 = ty < 0 ? 0 : ty;
+						var y1 = ty + th > totalH ? totalH : ty + th;
+						var dhT = y1 - y0;
+						if (dhT <= 0.5) continue;
+						var syT = fr.y + (y0 - ty) * invTh;
+						var shT = dhT * invTh;
 						for (var tx = ox; tx < totalW; tx += tw) {
+							var x0 = tx < 0 ? 0 : tx;
+							var x1 = tx + tw > totalW ? totalW : tx + tw;
+							var dwT = x1 - x0;
+							if (dwT <= 0.5) continue;
+							var sxT = fr.x + (x0 - tx) * invTw;
+							var swT = dwT * invTw;
 							_queueSprite(
-								src._id, fr.x, fr.y, fr.width, fr.height,
-								nx + tx, ny + ty, tw, th,
-								curAlpha, 0, 0, 0, node.tint || 0xFFFFFF, node.blendMode || 0
+								src._id, sxT, syT, swT, shT,
+								nx + x0, ny + y0, dwT, dhT,
+								curAlpha, 0, 0, 0, tsTint, tsBlend
 							);
 						}
 					}
