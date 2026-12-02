@@ -239,22 +239,14 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
 		int pitch = pw * static_cast<int>(bpp);
 		int dx = 0, dy = 0, dw = 0, dh = 0;
 		bool has_dirty = canvas.consume_dirty_rect(dx, dy, dw, dh);
-		int rc = 0;
+		// Note: Vita's opengles (vitaGL) SDL2 backend can return -1 from SDL_UpdateTexture
+		// on ABGR8888 UI textures even when the upload succeeds, so ignore the return code.
 		if (cur.version == 0 || canvas.is_half_res() || !has_dirty || (dw == canvas.width() && dh == canvas.height())) {
-			rc = SDL_UpdateTexture(cur.tex, nullptr, canvas.pixels(), pitch);
+			SDL_UpdateTexture(cur.tex, nullptr, canvas.pixels(), pitch);
 		} else {
 			SDL_Rect r{dx, dy, dw, dh};
 			const uint8_t* ptr = canvas.pixels() + (static_cast<size_t>(dy) * pw + dx) * bpp;
-			rc = SDL_UpdateTexture(cur.tex, &r, ptr, pitch);
-		}
-		if (rc != 0) {
-			static uint64_t last_upd_err_frame = 0;
-			if (frame_num_ > last_upd_err_frame + 60) {
-				last_upd_err_frame = frame_num_;
-				platform::log_error("SDL_UpdateTexture(id=%d %dx%d) returned %d: %s",
-									canvas_id, pw, ph, rc,
-									SDL_GetError() ? SDL_GetError() : "unknown");
-			}
+			SDL_UpdateTexture(cur.tex, &r, ptr, pitch);
 		}
 		cur.version = canvas.version();
 		// Deterministic CPU RAM eviction: once a file-backed texture is uploaded to GPU VRAM,
