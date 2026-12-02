@@ -42,6 +42,7 @@ public:
     bool is_shutting_down() const { return shutting_down_; }
     size_t canvas_count() const { return canvases_.size(); }
     size_t canvas_bytes() const;
+    void canvas_memory_breakdown(size_t& mut_bytes, size_t& file_bytes, size_t& mut_count, size_t& file_count) const;
     size_t unload_file_backed_cpu_pixels();
 
     Renderer& renderer() { return renderer_; }

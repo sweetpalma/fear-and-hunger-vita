@@ -24,6 +24,7 @@ public:
     void unload(int id);
     bool is_playing(int id);
     float get_position(int id);
+    size_t memory_bytes() const;
 
 private:
     struct Sound {
@@ -59,7 +60,7 @@ private:
     int out_freq_ = 44100;
     int next_id_ = 1;
     uint64_t seq_ = 1;
-    std::mutex mu_;
+    mutable std::mutex mu_;
     std::unordered_map<int, std::unique_ptr<Sound>> sounds_;
     std::unordered_map<std::string, SeCacheEntry> se_cache_;
     size_t se_cache_bytes_ = 0;

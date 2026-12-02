@@ -298,6 +298,24 @@ size_t JsRuntime::canvas_bytes() const {
     return total;
 }
 
+void JsRuntime::canvas_memory_breakdown(size_t& mut_bytes, size_t& file_bytes,
+                                        size_t& mut_count, size_t& file_count) const {
+    mut_bytes = 0;
+    file_bytes = 0;
+    mut_count = 0;
+    file_count = 0;
+    for (const auto& kv : canvases_) {
+        if (!kv.second) continue;
+        if (kv.second->is_file_backed()) {
+            file_bytes += kv.second->byte_size();
+            ++file_count;
+        } else {
+            mut_bytes += kv.second->byte_size();
+            ++mut_count;
+        }
+    }
+}
+
 size_t JsRuntime::unload_file_backed_cpu_pixels() {
     size_t freed = 0;
     for (auto& kv : canvases_) {

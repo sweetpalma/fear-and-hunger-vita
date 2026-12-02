@@ -16,6 +16,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <cstdint>
+#include <malloc.h>
 #include <mutex>
 // Vita default main thread stack is only 256 KB.
 // Reserve 4 MB stack and 120 MB newlib heap (Hermes GC gets its own dedicated 48 MB sceKernelAllocMemBlock pool
@@ -451,8 +452,28 @@ int main(int argc, char** argv) {
             if (frame > 0 && (frame % 60) == 0) {
                 double dt = (tnow - last_fps_ms) / 1000.0;
                 double fps = dt > 0.0 ? (60.0 / dt) : 0.0;
-                platform::log_info("Heartbeat: frame=%d fps=%.1f | %s",
-                                   frame, fps, frame_stats.summary().c_str());
+                size_t mut_b = 0, file_b = 0, mut_n = 0, file_n = 0;
+                js.canvas_memory_breakdown(mut_b, file_b, mut_n, file_n);
+                double aud_mb = static_cast<double>(audio.memory_bytes()) / (1024.0 * 1024.0);
+#ifdef PLATFORM_VITA
+                struct mallinfo mi = mallinfo();
+                double nl_used = static_cast<double>(static_cast<unsigned int>(mi.uordblks)) / (1024.0 * 1024.0);
+                double nl_arena = static_cast<double>(static_cast<unsigned int>(mi.arena)) / (1024.0 * 1024.0);
+                platform::log_info("Heartbeat: frame=%d fps=%.1f | %s | nl=%.1f/%.1fMB c=%.1f(m=%.1f/%u,f=%.1f/%u) aud=%.1fMB",
+                                   frame, fps, frame_stats.summary().c_str(),
+                                   nl_used, nl_arena,
+                                   static_cast<double>(mut_b + file_b) / (1024.0 * 1024.0),
+                                   static_cast<double>(mut_b) / (1024.0 * 1024.0), static_cast<unsigned>(mut_n),
+                                   static_cast<double>(file_b) / (1024.0 * 1024.0), static_cast<unsigned>(file_n),
+                                   aud_mb);
+#else
+                platform::log_info("Heartbeat: frame=%d fps=%.1f | %s | c=%.1f(m=%.1f/%u,f=%.1f/%u) aud=%.1fMB",
+                                   frame, fps, frame_stats.summary().c_str(),
+                                   static_cast<double>(mut_b + file_b) / (1024.0 * 1024.0),
+                                   static_cast<double>(mut_b) / (1024.0 * 1024.0), static_cast<unsigned>(mut_n),
+                                   static_cast<double>(file_b) / (1024.0 * 1024.0), static_cast<unsigned>(file_n),
+                                   aud_mb);
+#endif
                 frame_stats.reset();
                 last_fps_ms = tnow;
             }

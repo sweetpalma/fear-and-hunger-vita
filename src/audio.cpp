@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <new>
+#include <unordered_set>
 
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
@@ -120,65 +122,72 @@ void AudioEngine::evict_stopped_locked() {
 int AudioEngine::load(const std::string& full_path) {
     if (headless_) return next_id_++;
 
-    std::shared_ptr<const std::vector<uint8_t>> ogg_ptr;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        auto it = se_cache_.find(full_path);
-        if (it != se_cache_.end()) {
-            it->second.last_used_seq = seq_++;
-            ogg_ptr = it->second.data;
+    try {
+        std::shared_ptr<const std::vector<uint8_t>> ogg_ptr;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            // Evict stopped sounds BEFORE reading a potentially large BGM/ME into Newlib heap
+            evict_stopped_locked();
+            auto it = se_cache_.find(full_path);
+            if (it != se_cache_.end()) {
+                it->second.last_used_seq = seq_++;
+                ogg_ptr = it->second.data;
+            }
         }
-    }
 
-    if (!ogg_ptr) {
-        auto bytes = std::make_shared<std::vector<uint8_t>>();
-        if (!platform::read_file_bytes(full_path, *bytes) || bytes->empty()) {
+        if (!ogg_ptr) {
+            auto bytes = std::make_shared<std::vector<uint8_t>>();
+            if (!platform::read_file_bytes(full_path, *bytes) || bytes->empty()) {
+                return 0;
+            }
+            ogg_ptr = bytes;
+
+            // Cache small SE files (footsteps, UI clicks, battle SFX) to avoid repeated game.pak reads
+            if (bytes->size() <= kSeCacheMaxFileBytes) {
+                std::lock_guard<std::mutex> lock(mu_);
+                while ((se_cache_.size() >= kSeCacheMaxEntries ||
+                        se_cache_bytes_ + bytes->size() > kSeCacheMaxTotalBytes) &&
+                       !se_cache_.empty()) {
+                    auto victim = se_cache_.begin();
+                    for (auto it = se_cache_.begin(); it != se_cache_.end(); ++it) {
+                        if (it->second.last_used_seq < victim->second.last_used_seq) {
+                            victim = it;
+                        }
+                    }
+                    se_cache_bytes_ -= victim->second.data->size();
+                    se_cache_.erase(victim);
+                }
+                se_cache_[full_path] = SeCacheEntry{ogg_ptr, seq_++};
+                se_cache_bytes_ += bytes->size();
+            }
+        }
+
+        // Open stb_vorbis ONCE outside the audio mutex so loading an 8 MB BGM never stalls the audio callback
+        int err = 0;
+        stb_vorbis* v = stb_vorbis_open_memory(
+            ogg_ptr->data(), static_cast<int>(ogg_ptr->size()), &err, nullptr);
+        if (!v) {
+            platform::log_error("stb_vorbis_open_memory failed (%d) for %s", err, full_path.c_str());
             return 0;
         }
-        ogg_ptr = bytes;
+        stb_vorbis_info info = stb_vorbis_get_info(v);
 
-        // Cache small SE files (footsteps, UI clicks, battle SFX) to avoid repeated game.pak reads
-        if (bytes->size() <= kSeCacheMaxFileBytes) {
-            std::lock_guard<std::mutex> lock(mu_);
-            while ((se_cache_.size() >= kSeCacheMaxEntries ||
-                    se_cache_bytes_ + bytes->size() > kSeCacheMaxTotalBytes) &&
-                   !se_cache_.empty()) {
-                auto victim = se_cache_.begin();
-                for (auto it = se_cache_.begin(); it != se_cache_.end(); ++it) {
-                    if (it->second.last_used_seq < victim->second.last_used_seq) {
-                        victim = it;
-                    }
-                }
-                se_cache_bytes_ -= victim->second.data->size();
-                se_cache_.erase(victim);
-            }
-            se_cache_[full_path] = SeCacheEntry{ogg_ptr, seq_++};
-            se_cache_bytes_ += bytes->size();
-        }
-    }
+        auto s = std::make_unique<Sound>();
+        s->ogg_data = std::move(ogg_ptr);
+        s->vorbis = v;
+        s->channels = info.channels > 0 ? info.channels : 2;
+        s->sample_rate = info.sample_rate > 0 ? static_cast<int>(info.sample_rate) : 44100;
 
-    // Open stb_vorbis ONCE outside the audio mutex so loading an 8 MB BGM never stalls the audio callback
-    int err = 0;
-    stb_vorbis* v = stb_vorbis_open_memory(
-        ogg_ptr->data(), static_cast<int>(ogg_ptr->size()), &err, nullptr);
-    if (!v) {
-        platform::log_error("stb_vorbis_open_memory failed (%d) for %s", err, full_path.c_str());
+        std::lock_guard<std::mutex> lock(mu_);
+        s->last_used_seq = seq_++;
+        evict_stopped_locked();
+        int id = next_id_++;
+        sounds_[id] = std::move(s);
+        return id;
+    } catch (const std::bad_alloc&) {
+        platform::log_error("AudioEngine::load: OOM loading %s", full_path.c_str());
         return 0;
     }
-    stb_vorbis_info info = stb_vorbis_get_info(v);
-
-    auto s = std::make_unique<Sound>();
-    s->ogg_data = std::move(ogg_ptr);
-    s->vorbis = v;
-    s->channels = info.channels > 0 ? info.channels : 2;
-    s->sample_rate = info.sample_rate > 0 ? static_cast<int>(info.sample_rate) : 44100;
-
-    std::lock_guard<std::mutex> lock(mu_);
-    s->last_used_seq = seq_++;
-    evict_stopped_locked();
-    int id = next_id_++;
-    sounds_[id] = std::move(s);
-    return id;
 }
 
 void AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, float offset_sec) {
@@ -256,6 +265,23 @@ float AudioEngine::get_position(int id) {
     auto it = sounds_.find(id);
     if (it == sounds_.end() || !it->second || it->second->sample_rate <= 0) return 0.0f;
     return static_cast<float>(it->second->played_frames) / static_cast<float>(it->second->sample_rate);
+}
+
+size_t AudioEngine::memory_bytes() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::unordered_set<const void*> seen;
+    size_t total = 0;
+    for (const auto& kv : se_cache_) {
+        if (kv.second.data && seen.insert(kv.second.data.get()).second) {
+            total += kv.second.data->size();
+        }
+    }
+    for (const auto& kv : sounds_) {
+        if (kv.second && kv.second->ogg_data && seen.insert(kv.second->ogg_data.get()).second) {
+            total += kv.second->ogg_data->size();
+        }
+    }
+    return total;
 }
 
 void AudioEngine::sdl_callback(void* userdata, uint8_t* stream, int len) {
