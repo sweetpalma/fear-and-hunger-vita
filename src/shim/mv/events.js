@@ -189,6 +189,195 @@
 	});
 
 	MV.patch({
+		id: 'gameplay.native-interpreter',
+		phase: 'onload',
+		flag: 'nativeInterpreter',
+		kind: 'transparent',
+		wraps: [
+			'Game_Switches.prototype.setValue',
+			'Game_Switches.prototype.clear',
+			'Game_Variables.prototype.setValue',
+			'Game_Variables.prototype.clear',
+			'Game_SelfSwitches.prototype.setValue',
+			'Game_SelfSwitches.prototype.clear',
+			'DataManager.createGameObjects',
+			'DataManager.extractSaveContents',
+			'Game_Interpreter.prototype.executeCommand',
+			'Game_Party.prototype.addActor',
+			'Game_Party.prototype.removeActor',
+			'Game_Actor.prototype.setup',
+			'Game_Actor.prototype.changeClass',
+			'Game_Actor.prototype.learnSkill',
+			'Game_Actor.prototype.forgetSkill',
+			'Game_Actor.prototype.changeEquip',
+			'Game_Actor.prototype.forceChangeEquip',
+			'Game_Actor.prototype.setName',
+			'Game_BattlerBase.prototype.addNewState',
+			'Game_BattlerBase.prototype.eraseState',
+			'Game_BattlerBase.prototype.clearStates'
+		],
+		patches: [
+			'Game_Interpreter.prototype.update',
+			'Game_Interpreter.prototype._mvEvalExpr',
+			'Game_Interpreter.prototype._mvEvalScript',
+			'Game_Interpreter.prototype._mvSetBattleCallback'
+		]
+	}, function () {
+		if (typeof global.Game_Interpreter !== 'function') return;
+		if (typeof __native.interpRun !== 'function') return;
+
+		// Commands overridden by Fear & Hunger plugins (YEP_MessageCore: 101,
+		// TinyGetInfoWnd: 126/127/128, OrangeAutoSave: 201, YEP_SaveEventLocations: 203).
+		__native.interpSetOverrides([101, 126, 127, 128, 201, 203]);
+
+		// Helpers invoked from native interpreter.cpp for eval() and battle callbacks.
+		global.Game_Interpreter.prototype._mvEvalExpr = function(expr) {
+			return global.__mvFn('', 'return (' + expr + ')').call(this);
+		};
+		global.Game_Interpreter.prototype._mvEvalScript = function(script) {
+			return global.__mvFn('', script).call(this);
+		};
+		global.Game_Interpreter.prototype._mvSetBattleCallback = function() {
+			global.BattleManager.setEventCallback(function(n) {
+				this._branch[this._indent] = n;
+			}.bind(this));
+		};
+
+		// Compile hot lists (>= 16 commands) on their 2nd run so one-shot lists
+		// don't pay compile overhead while repeating events get O(1) branch/jump tables.
+		function _getListId(list) {
+			if (!list || list.length < 16) return 0;
+			var lid = list._mvLid;
+			if (lid > 0) return lid;
+			var seen = (list._mvSeen || 0) + 1;
+			if (seen < 2) {
+				Object.defineProperty(list, '_mvSeen', {
+					value: seen, enumerable: false, writable: true, configurable: true
+				});
+				return 0;
+			}
+			lid = __native.interpCompile(list);
+			Object.defineProperty(list, '_mvLid', {
+				value: lid, enumerable: false, writable: true, configurable: true
+			});
+			return lid;
+		}
+		global.__mvGetInterpListId = _getListId;
+
+		global.Game_Interpreter.prototype.update = function() {
+			if (this._list) {
+				__native.interpRun(this, _getListId(this._list), 0);
+			}
+		};
+
+		global.Game_Interpreter.prototype.executeCommand = function() {
+			if (this._list) {
+				return __native.interpExecSingle(this, _getListId(this._list));
+			}
+			this.terminate();
+			return true;
+		};
+
+		// Keep native switch / variable / self-switch mirrors in sync with JS mutations.
+		if (typeof global.Game_Switches === 'function') {
+			var _swSet = global.Game_Switches.prototype.setValue;
+			global.Game_Switches.prototype.setValue = function(id, value) {
+				_swSet.call(this, id, value);
+				__native.interpSetSwitch(id | 0, !!value);
+			};
+			var _swClr = global.Game_Switches.prototype.clear;
+			global.Game_Switches.prototype.clear = function() {
+				_swClr.call(this);
+				__native.interpReset();
+			};
+		}
+		if (typeof global.Game_Variables === 'function') {
+			var _varSet = global.Game_Variables.prototype.setValue;
+			global.Game_Variables.prototype.setValue = function(id, value) {
+				_varSet.call(this, id, value);
+				__native.interpSetVar(id | 0, typeof value === 'number' ? Math.floor(value) : value);
+			};
+			var _varClr = global.Game_Variables.prototype.clear;
+			global.Game_Variables.prototype.clear = function() {
+				_varClr.call(this);
+				__native.interpReset();
+			};
+		}
+		if (typeof global.Game_SelfSwitches === 'function') {
+			var _ssSet = global.Game_SelfSwitches.prototype.setValue;
+			global.Game_SelfSwitches.prototype.setValue = function(key, value) {
+				_ssSet.call(this, key, value);
+				if (Array.isArray(key) && key.length >= 3) {
+					__native.interpSetSelfSwitch(key[0] | 0, key[1] | 0, String(key[2]), !!value);
+				}
+			};
+			var _ssClr = global.Game_SelfSwitches.prototype.clear;
+			global.Game_SelfSwitches.prototype.clear = function() {
+				_ssClr.call(this);
+				__native.interpReset();
+			};
+		}
+		if (typeof global.DataManager === 'object' && global.DataManager) {
+			var _dmCreate = global.DataManager.createGameObjects;
+			global.DataManager.createGameObjects = function() {
+				__native.interpReset();
+				return _dmCreate.apply(this, arguments);
+			};
+			var _dmExtract = global.DataManager.extractSaveContents;
+			global.DataManager.extractSaveContents = function() {
+				__native.interpReset();
+				return _dmExtract.apply(this, arguments);
+			};
+		}
+
+		// Keep native Actor mirror (111 type 4) invalidated on actor/party mutations.
+		if (typeof global.Game_Party === 'function') {
+			var _gpAdd = global.Game_Party.prototype.addActor;
+			global.Game_Party.prototype.addActor = function(actorId) {
+				_gpAdd.apply(this, arguments);
+				__native.interpInvalidateActor(actorId | 0);
+			};
+			var _gpRem = global.Game_Party.prototype.removeActor;
+			global.Game_Party.prototype.removeActor = function(actorId) {
+				_gpRem.apply(this, arguments);
+				__native.interpInvalidateActor(actorId | 0);
+			};
+		}
+		if (typeof global.Game_Actor === 'function') {
+			var _gaMethods = ['setup', 'changeClass', 'learnSkill', 'forgetSkill', 'changeEquip', 'forceChangeEquip', 'setName'];
+			for (var mi = 0; mi < _gaMethods.length; mi++) {
+				(function(m) {
+					var orig = global.Game_Actor.prototype[m];
+					if (typeof orig === 'function') {
+						global.Game_Actor.prototype[m] = function() {
+							var r = orig.apply(this, arguments);
+							__native.interpInvalidateActor(this._actorId | 0);
+							return r;
+						};
+					}
+				})(_gaMethods[mi]);
+			}
+		}
+		if (typeof global.Game_BattlerBase === 'function') {
+			var _gbMethods = ['addNewState', 'eraseState', 'clearStates'];
+			for (var bi = 0; bi < _gbMethods.length; bi++) {
+				(function(m) {
+					var orig = global.Game_BattlerBase.prototype[m];
+					if (typeof orig === 'function') {
+						global.Game_BattlerBase.prototype[m] = function() {
+							var r = orig.apply(this, arguments);
+							if (this.isActor && this.isActor()) {
+								__native.interpInvalidateActor(this._actorId | 0);
+							}
+							return r;
+						};
+					}
+				})(_gbMethods[bi]);
+			}
+		}
+	});
+
+	MV.patch({
 		id: 'gameplay.events',
 		phase: 'onload',
 		flag: 'throttleEvents',
@@ -330,6 +519,10 @@
 				var interp = ce._interpreter;
 				if (!interp) return 0;
 				if (!interp.isRunning()) interp.setup(ce.list());
+				if (MV.flags.nativeInterpreter && typeof __native.interpRun === 'function' && interp._list) {
+					var lid = global.__mvGetInterpListId ? global.__mvGetInterpListId(interp._list) : 0;
+					return __native.interpRun(interp, lid, deadline);
+				}
 				var n = 0;
 				while (interp.isRunning()) {
 					if (interp.updateChild() || interp.updateWait()) break;

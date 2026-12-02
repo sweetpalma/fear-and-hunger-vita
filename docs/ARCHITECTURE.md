@@ -35,6 +35,7 @@ flowchart TD
         C2D["GPU Canvas2D<br/>(src/native/vendor/)"]
         Tile["GPU Tile Maps<br/>(src/native/mv/tilemap_renderer.cpp)"]
         Spr["GPU Sprite Batcher<br/>(src/native/mv/sprite_renderer.cpp)"]
+        Interp["Native GameInterpreter<br/>(src/native/mv/interpreter.cpp)"]
         Ren["Hardware 2D Renderer (src/native/gfx/renderer.cpp)"]
         Aud["Audio Mixer (src/native/audio/audio.cpp)"]
         VFS["Platform Code (src/native/platform/platform.cpp)"]
@@ -52,6 +53,7 @@ flowchart TD
     Hermes --> C2D
     Hermes --> Tile
     Hermes --> Spr
+    Hermes --> Interp
     Hermes --> Ren
     Hermes --> Aud
     Hermes --> VFS
@@ -90,6 +92,11 @@ flowchart TD
   - **Responsibility:** Batched GPU tilemap renderer drawing visible `18×14` lower/upper layers pass-by-pass, with animated autotiles (`A1`–`A4`) straight from GPU textures.
 - **[src/native/mv/sprite_renderer.cpp](../src/native/mv/sprite_renderer.cpp):**
   - **Responsibility:** Batched GPU sprite renderer (`__native.renderSpriteBatch`) that consumes a packed `Float32Array` from `src/shim/core/pixi.js` in a single JSI call and merges consecutive same-texture / same-blendMode axis-aligned sprites into one `SDL_RenderGeometry` draw call while preserving exact z-order.
+- **[src/native/mv/interpreter.cpp](../src/native/mv/interpreter.cpp):**
+  - **Responsibility:** Complete native RPG Maker MV `Game_Interpreter` covering all 112 event commands (`101`–`603` plus continuation/no-op codes `0`, `401`, `404`, `405`, `408`, `412`, `505`, `604`, `605`, `655`) and its `__native.interp*` JSI bindings.
+  - **Bytecode Compiler:** Command lists with `>= 16` commands are compiled on their 2nd run (`__native.interpCompile`) into a flat C++ `CompiledList` (capped at 1,024 lists) with precomputed O(1) `skipBranch`, `413` Repeat Above, `113` Break Loop, and `119` Jump to Label targets plus unpacked integer parameters.
+  - **Zero-JSI Fast Paths:** Maintains C++ mirrors for switches, variables, self-switches, actors (`in_party`, `class_id`, `name`, `skills` including `addedSkills()`, `weapons`, `armors`, `states`), and an inline per-run branch cache (`indents 0..31`), plus a pre-interned `jsi::PropNameID` cache (`PropCache`, released in `shutdown_jsi()` before `HermesRuntime` teardown). Control-flow and state loops run purely in C++ with native `platform::now_ms()` deadline checks every 32 commands.
+  - **No-Op Refresh Skip & Plugin Compatibility:** `command322` (Change Actor Images) skips setters and `$gamePlayer.refresh()` when all 5 image fields are already unchanged. Plugin-overridden commands (`101` `YEP_MessageCore`, `126`–`128` `TinyGetInfoWnd`, `201` `OrangeAutoSave`, `203` `YEP_SaveEventLocations`) and hooked helpers (`setupChoices`, `character`, `gameDataOperand`, `updateWaitMode`, `pluginCommand`) automatically delegate back to JS, and `_index`/`_indent`/`_waitCount`/`_branch` stay synchronized for `JsonEx` saves.
 - **[src/native/gfx/renderer.cpp](../src/native/gfx/renderer.cpp):**
   - **Responsibility:** Hardware-accelerated SDL OpenGLES renderer. Immediately drops CPU pixel buffers of file-backed images after GPU upload, enforces an LRU VRAM cache (`mv_config::kMaxVramBytes`) with OOM eviction retry, and provides a native GPU **TerraxLighting lightmap**.
 - **[src/native/audio/audio.cpp](../src/native/audio/audio.cpp):**

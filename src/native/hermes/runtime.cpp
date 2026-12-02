@@ -57,11 +57,13 @@ bool JsRuntime::init() {
 void JsRuntime::shutdown() {
 	shutting_down_ = true;
 	image_loader_.shutdown();
+	interpreter_.shutdown_jsi();
 	if (rt_) {
 		platform::log_info("Static Hermes shutdown (AOT units executed: %d)", aot_units_loaded_);
 		rt_.reset();
 	}
 	canvases_.clear();
+	interpreter_.reset_state();
 }
 
 void JsRuntime::install_native_bindings() {
@@ -72,6 +74,7 @@ void JsRuntime::install_native_bindings() {
 	mv_jsi::install_canvas_bindings(rt, native, this);
 	mv_jsi::install_render_bindings(rt, native, this);
 	mv_jsi::install_audio_bindings(rt, native, this);
+	mv::GameInterpreter::install_bindings(rt, native, this);
 
 	rt.global().setProperty(rt, "__native", std::move(native));
 }

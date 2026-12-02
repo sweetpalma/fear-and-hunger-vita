@@ -29,6 +29,8 @@ Within a phase, patches run in registration order, which is manifest order. Each
 | `lazyData` | `true` | Split `Troops`/`CommonEvents` loading |
 | `mapCache` | `true` | `$dataMap` LRU + lazy event command lists |
 | `fastJsonEx` | `true` | Allocation-light `JsonEx` encode/decode |
+| `fastInterpreter` | `true` | Cached command-code -> method name dispatch |
+| `nativeInterpreter` | `true` | C++ `Game_Interpreter` (`src/native/mv/interpreter.cpp`, all 112 MV commands) |
 | `gpuTilemap` | `true` | Hand tile data straight to the GPU renderer |
 | `fastPathfinding` | `true` | O(1) spatial hash for A* occupancy |
 | `bitmapDedup` | `true` | Avoid `_image` -> `__canvas` duplication |
@@ -80,7 +82,7 @@ Author-written frame counts stay uncompensated and so run at roughly half speed 
    - **Key Native Bridges (`__native.*`):** `readText`, `fileExists`, `saveDir`, `gameDir`, `writeOpen`, `writeChunk`, `writeClose`
  - **[mv/memory.js](../src/shim/mv/memory.js):**
    - **Role:** Deterministic scene teardown + smart GC, `ImageCache` LRU trim, `Bitmap` zero-duplication overrides, GPU-scaled `Window._refreshBack`.
-   - **Key Native Bridges (`__native.*`):** `gc`, `memUsageMB`, `memoryConfig`, `canvasStats`, `canvasUnloadCpu`, `canvasDestroy`, `canvasAdjustTone`
+   - **Key Native Bridges (`__native.*`):** `gc`, `memUsageMB`, `memoryConfig`, `canvasStats`, `canvasUnloadCpu`, `canvasDestroy`, `canvasAdjustTone`, `canvasRotateHue`
  - **[mv/render.js](../src/shim/mv/render.js):**
    - **Role:** GPU `Tilemap` bridge, lazy `Sprite_Picture` / `Sprite_Character` creation, sprite culling/throttling, and native GPU tint.
    - **Key Native Bridges (`__native.*`):** `tilemapSetData`, `tilemapSetFlags`
@@ -88,8 +90,8 @@ Author-written frame counts stay uncompensated and so run at roughly half speed 
    - **Role:** Delta-time movement, animation, and UI speed scaling (`gameplay.speed-scale`, `gameplay.ui-speed-scale`).
    - **Key Native Bridges (`__native.*`):** `now`
  - **[mv/events.js](../src/shim/mv/events.js):**
-   - **Role:** Incremental map refresh, `Game_Interpreter` command dispatch, event classification/throttling, and common-event work budgeting.
-   - **Key Native Bridges (`__native.*`):** `now`
+   - **Role:** Incremental map refresh, native `Game_Interpreter` bridge and state-mirror sync, event classification/throttling, and common-event work budgeting.
+   - **Key Native Bridges (`__native.*`):** `now`, `interpRun`, `interpExecSingle`, `interpCompile`, `interpSetOverrides`, `interpReset`, `interpSetSwitch`, `interpSetVar`, `interpSetSelfSwitch`, `interpInvalidateActor`, `interpInvalidateAllActors`
  - **[mv/pathfinding.js](../src/shim/mv/pathfinding.js):**
    - **Role:** Persistent O(1) tile occupancy hash (`Game_Map.eventsXyNt`) and `Game_Event.searchLimit` cap.
  - **[mv/plugins.js](../src/shim/mv/plugins.js):**
@@ -158,6 +160,7 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
    - `width` / `height` getters avoid forcing `_createCanvas()` on deferred bitmaps.
    - `blt` and `bltImage` draw directly from `source.__canvas || source._image` instead of triggering `source._canvas`.
    - `adjustTone` executes in-place in C++ via `__native.canvasAdjustTone`.
+   - `rotateHue` executes in-place in C++ via `__native.canvasRotateHue` (skipping transparent and grayscale pixels, eliminating the ~1 s JS `getImageData`/`putImageData` freeze on hue-rotated battle animations such as Elite Guard's `Morning star` and `Hack`).
    - `_createCanvas` destroys `this._image` immediately after copying (only when `this._image._id` is non-zero) and updates `this.__baseTexture` in place so existing `Sprite` references stay valid.
    - `blur` is stubbed to a no-op (skips expensive 816×624 software Gaussian blur on menu snapshots).
 
@@ -172,6 +175,7 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
 
 ### [gameplay.js](../src/shim/mv/events.js)
 
+ - **Native Game Interpreter (`nativeInterpreter`):** Replaces `Game_Interpreter.prototype.update`, `executeCommand`, and the budgeted common-event loop (`_ceRun`) with the C++ `mv::GameInterpreter` in [src/native/mv/interpreter.cpp](../src/native/mv/interpreter.cpp) (`__native.interpRun` / `interpExecSingle`), covering all 112 RPG Maker MV event commands (`101`–`603`). Lists with `>= 16` commands are compiled on their 2nd run (`__native.interpCompile`) into a non-enumerable `_mvLid` handle (invisible to `JsonEx` saves) with O(1) branch, loop, and label jump tables. Wraps switch, variable, self-switch, actor/party, and save-load mutations to keep the native mirrors synced (actor state invalidation is gated on `this.isActor()` so enemies pay zero overhead), registers plugin-overridden commands (`101`, `126`–`128`, `201`, `203`) via `__native.interpSetOverrides`, and exposes `_mvEvalExpr`/`_mvEvalScript` (using `__mvFn`) for `111`/`122`/`355` scripts.
  - **Incremental Map Refresh:** Skips no-op `Game_Switches` / `Game_Variables` writes and tracks switch/variable -> event dependency maps in closure variables (never serialized into saves) so only affected events refresh.
  - **Event Update Pipeline:** Caches the filtered `Game_Map.events()` list by array identity, keeps an O(1) "any event starting" counter in sync via `Game_Event.start` / `clearStartingFlag`, and applies distance-based and staggered throttling in `Game_Map.updateEvents` (full rate for moving/chasing/autorun events and parallel `DASH` common event #88).
  - **Event Classification:** `updateEvents` used to re-derive each event's category from ~12 properties every frame, so frame time scaled with map size rather than with work done (24 of Map001's 328 events update per frame, but all 328 were inspected). The static half of that decision is cached per event id in closure-side arrays — never on the `Game_Event` objects, which are serialized into saves — and re-derived on `Game_Event.refresh` / `setStepAnime`. Events that become busy at runtime (forced move route, jump, step, balloon, animation) are promoted to full rate by hooks on those methods and demoted once settled, and every 64th frame re-derives everything as a safety net. Update rates are unchanged: an event updates on exactly the same frames as before.

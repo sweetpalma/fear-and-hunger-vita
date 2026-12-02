@@ -32,6 +32,7 @@
 		lazyData: true,             // split Troops/CommonEvents loading
 		fastJsonEx: true,           // allocation-light JsonEx encode/decode
 		fastInterpreter: true,      // cached command-code -> method name dispatch
+		nativeInterpreter: true,    // C++ Game_Interpreter (src/native/mv/interpreter.cpp)
 		gpuTilemap: true,           // hand tile data straight to the GPU renderer
 		fastPathfinding: true,      // O(1) spatial hash for A* occupancy
 		bitmapDedup: true,          // avoid _image -> __canvas duplication

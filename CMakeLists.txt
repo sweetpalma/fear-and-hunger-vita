@@ -88,6 +88,7 @@ add_executable(fear_and_hunger
 	src/native/gfx/renderer.cpp
 	src/native/mv/tilemap_renderer.cpp
 	src/native/mv/sprite_renderer.cpp
+	src/native/mv/interpreter.cpp
 	src/native/audio/audio.cpp
 	src/native/hermes/runtime.cpp
 	src/native/hermes/bindings_fs.cpp
