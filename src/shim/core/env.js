@@ -129,7 +129,14 @@
 		userAgent: 'Mozilla/5.0 (PlayStation Vita; QuickJS-RPGMV)',
 		getGamepads: function() { return []; }
 	};
-	global.location = { href: 'file:///index.html', pathname: '/index.html', search: '' };
+	global.location = {
+		href: 'file:///index.html',
+		pathname: '/index.html',
+		search: '',
+		reload: function() {},
+		assign: function() {},
+		replace: function() {}
+	};
 	global.alert = function(msg) { console.warn('alert:', msg); };
 	global.focus = function() {};
 	global.close = function() {};
