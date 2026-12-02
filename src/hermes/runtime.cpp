@@ -1,6 +1,7 @@
 #include "hermes/runtime.h"
 #include "hermes/bindings_internal.h"
 #include "platform.h"
+#include "vita_config.h"
 
 #include <hermes/hermes.h>
 #include <hermes/Public/GCConfig.h>
@@ -36,8 +37,8 @@ bool JsRuntime::init() {
     // 4 MB steps during play, which costs collections we have already paid the address space
     // for. Sizing the heap to the pool up front trades nothing for fewer collections.
     auto gc_cfg = ::hermes::vm::GCConfig::Builder()
-                      .withInitHeapSize(64 * 1024 * 1024)
-                      .withMaxHeapSize(64 * 1024 * 1024)
+                      .withInitHeapSize(fh_config::kHermesHeapBytes)
+                      .withMaxHeapSize(fh_config::kHermesHeapBytes)
                       .build();
     cfg_builder.withGCConfig(gc_cfg);
 #endif
@@ -48,7 +49,7 @@ bool JsRuntime::init() {
     }
 
     platform::log_info("Static Hermes runtime initialized");
-    image_loader_.start(2);
+    image_loader_.start(fh_config::kImageLoaderThreads);
     install_native_bindings();
     return true;
 }
@@ -203,8 +204,7 @@ void JsRuntime::flush_loaded_images() {
 #ifdef PLATFORM_VITA
     // Keep file-backed CPU image buffers bounded in Newlib heap: any image not yet drawn
     // (preloaded/reserved/culled) will reload transparently from game.pak on first draw.
-    constexpr size_t kMaxVitaCanvasCpuBytes = 24 * 1024 * 1024;
-    if (canvas_bytes() > kMaxVitaCanvasCpuBytes) {
+    if (canvas_bytes() > fh_config::kVitaMaxCanvasCpuBytes) {
         unload_file_backed_cpu_pixels();
     }
 #endif

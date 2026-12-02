@@ -2,16 +2,24 @@
     // memory.js - scene teardown, image cache, Bitmap/Window RAM
     // ===================================================================
 
+    var _memCfg = (typeof __native.memoryConfig === 'function') ? __native.memoryConfig() : null;
+    var _GC_JS_HEAP_MB        = (_memCfg && _memCfg.gcJsHeapMB > 0)        ? _memCfg.gcJsHeapMB        : 36;
+    var _GC_CANVAS_MAP_MB     = (_memCfg && _memCfg.gcCanvasMapMB > 0)     ? _memCfg.gcCanvasMapMB     : 20;
+    var _GC_CANVAS_UI_MB      = (_memCfg && _memCfg.gcCanvasUiMB > 0)      ? _memCfg.gcCanvasUiMB      : 28;
+    var _IMG_CACHE_KEEP       = (_memCfg && _memCfg.imageCacheKeep > 0)    ? _memCfg.imageCacheKeep    : 16;
+    var _IMG_CACHE_TILESETS   = (_memCfg && _memCfg.imageCacheTilesets > 0)? _memCfg.imageCacheTilesets: 8;
+    var _IMG_CACHE_LIMIT_PIX  = (_memCfg && _memCfg.imageCacheLimitPix > 0)? _memCfg.imageCacheLimitPix: 6 * 1000 * 1000;
+
     FH.patch({
         id: 'memory.image-cache',
         phase: 'onload',
         kind: 'transparent',
         patches: ['ImageCache.limit']
     }, function () {
-            // Safe LRU ImageCache: cap at 6 MPix (~24 MB) and rely on GC (_gcHandle -> ~CanvasHandleState)
+            // Safe LRU ImageCache: cap from vita_config.h and rely on GC (_gcHandle -> ~CanvasHandleState)
             // to free native Canvas2D & VRAM only once no live Tilemap/Sprite references the Bitmap!
             if (typeof global.ImageCache === 'function') {
-                global.ImageCache.limit = 6 * 1000 * 1000;
+                global.ImageCache.limit = _IMG_CACHE_LIMIT_PIX;
             }
     });
 
@@ -39,11 +47,11 @@
                         }
                     }
                 }
-                // Keep the 8 most recent tilesets pinned so walking between rooms never reloads tilesets,
-                // while keeping total Canvas2D RAM well under ~35 MB on Vita.
-                if (tilesetKeys.length > 8) {
+                // Keep recent tilesets pinned so walking between rooms never reloads tilesets,
+                // while keeping total Canvas2D RAM bounded on Vita.
+                if (tilesetKeys.length > _IMG_CACHE_TILESETS) {
                     tilesetKeys.sort(function(a, b) { return a.touch - b.touch; });
-                    for (var t = 0; t < tilesetKeys.length - 8; t++) {
+                    for (var t = 0; t < tilesetKeys.length - _IMG_CACHE_TILESETS; t++) {
                         delete items[tilesetKeys[t].key];
                     }
                 }
@@ -118,13 +126,13 @@
                             var battleXfer = (fromName === 'Scene_Battle' || toName === 'Scene_Battle');
                             var titleReturn = (toName === 'Scene_Title' && fromName !== 'Scene_PretitleMap');
                             var mapXfer = (fromName === 'Scene_Map' && toName === 'Scene_Map');
-                            var canvasLimit = mapXfer ? 20 : 28;
-                            if (battleXfer || titleReturn || __native.memUsageMB() > 36 || __native.canvasStats().mb > canvasLimit) {
+                            var canvasLimit = mapXfer ? _GC_CANVAS_MAP_MB : _GC_CANVAS_UI_MB;
+                            if (battleXfer || titleReturn || __native.memUsageMB() > _GC_JS_HEAP_MB || __native.canvasStats().mb > canvasLimit) {
                                 needGc = true;
                             }
                         }
                         if (needGc) {
-                            _trimImageCacheLRU(16);
+                            _trimImageCacheLRU(_IMG_CACHE_KEEP);
                             __native.gc();
                         }
                         var t2 = PROF ? __native.now() : 0;

@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "platform.h"
+#include "vita_config.h"
 
 #include <SDL.h>
 #include <algorithm>
@@ -11,17 +12,11 @@
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
 
-static constexpr size_t kSeCacheMaxFileBytes = 256 * 1024;       // Cache small SEs (<= 256 KB)
-#ifdef PLATFORM_VITA
-static constexpr size_t kSeCacheMaxTotalBytes = 2 * 1024 * 1024; // 2 MB cap for cached SE OGGs on Vita
-static constexpr size_t kSeCacheMaxEntries = 32;
-static constexpr size_t kStoppedMaxBytes = 0;                    // Free stopped BGMs immediately on Vita
-#else
-static constexpr size_t kSeCacheMaxTotalBytes = 4 * 1024 * 1024;
-static constexpr size_t kSeCacheMaxEntries = 48;
-static constexpr size_t kStoppedMaxBytes = 8 * 1024 * 1024;
-#endif
-static constexpr size_t kMaxSounds = 24;
+using fh_config::kSeCacheMaxFileBytes;
+using fh_config::kSeCacheMaxTotalBytes;
+using fh_config::kSeCacheMaxEntries;
+using fh_config::kStoppedAudioMaxBytes;
+using fh_config::kMaxActiveSounds;
 
 AudioEngine::~AudioEngine() {
     shutdown();
@@ -40,12 +35,7 @@ bool AudioEngine::init(bool headless) {
     want.freq = 44100;
     want.format = AUDIO_S16SYS;
     want.channels = 2;
-#ifdef PLATFORM_VITA
-    // 2048 frames (~46.4ms, multiple of 64 as required by sceAudioOutOpenPort) prevents underruns on map loads
-    want.samples = 2048;
-#else
-    want.samples = 1024;
-#endif
+    want.samples = fh_config::kAudioBufferSamples;
     want.callback = &AudioEngine::sdl_callback;
     want.userdata = this;
 
@@ -99,7 +89,7 @@ void AudioEngine::evict_stopped_locked() {
         }
     }
 
-    while (sounds_.size() > kMaxSounds || stopped_bytes > kStoppedMaxBytes) {
+    while (sounds_.size() > kMaxActiveSounds || stopped_bytes > kStoppedAudioMaxBytes) {
         auto victim = sounds_.end();
         uint64_t oldest = UINT64_MAX;
         for (auto it = sounds_.begin(); it != sounds_.end(); ++it) {

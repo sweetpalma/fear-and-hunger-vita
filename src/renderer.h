@@ -1,6 +1,7 @@
 #pragma once
 
 #include "canvas2d.h"
+#include "vita_config.h"
 
 #include <cstdint>
 #include <string>
@@ -71,11 +72,7 @@ private:
     int logical_h_ = 624;
     uint64_t frame_num_ = 0;
     size_t vram_bytes_ = 0;
-#ifdef PLATFORM_VITA
-    static constexpr size_t kMaxVramBytes = 18 * 1024 * 1024; // 18 MB budget (leaves headroom for vitaGL + audio in Scene_Battle)
-#else
-    static constexpr size_t kMaxVramBytes = 64 * 1024 * 1024;
-#endif
+    static constexpr size_t kMaxVramBytes = fh_config::kMaxVramBytes;
 
     SDL_Window* window_ = nullptr;
     SDL_Renderer* sdl_renderer_ = nullptr;

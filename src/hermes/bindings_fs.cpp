@@ -1,5 +1,6 @@
 #include "hermes/bindings_internal.h"
 #include "platform.h"
+#include "vita_config.h"
 
 #include <jsi/instrumentation.h>
 
@@ -63,6 +64,17 @@ void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self)
     bind_fn(rt, native, "gc", 0, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {
         rt.instrumentation().collectGarbage("manual");
         return jsi::Value::undefined();
+    });
+
+    bind_fn(rt, native, "memoryConfig", 0, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {
+        jsi::Object cfg(rt);
+        cfg.setProperty(rt, "gcJsHeapMB", jsi::Value(fh_config::kGcJsHeapLimitMB));
+        cfg.setProperty(rt, "gcCanvasMapMB", jsi::Value(fh_config::kGcCanvasMapLimitMB));
+        cfg.setProperty(rt, "gcCanvasUiMB", jsi::Value(fh_config::kGcCanvasUiLimitMB));
+        cfg.setProperty(rt, "imageCacheKeep", jsi::Value(fh_config::kImageCacheKeepOthers));
+        cfg.setProperty(rt, "imageCacheTilesets", jsi::Value(fh_config::kImageCacheKeepTilesets));
+        cfg.setProperty(rt, "imageCacheLimitPix", jsi::Value(fh_config::kImageCacheLimitPix));
+        return jsi::Value(rt, cfg);
     });
 
     bind_fn(rt, native, "gameDir", 0, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {

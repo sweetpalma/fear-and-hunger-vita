@@ -1,5 +1,6 @@
 #include "image_loader.h"
 #include "platform.h"
+#include "vita_config.h"
 
 #include <exception>
 #include <new>
@@ -15,8 +16,8 @@ void ImageLoader::start(int num_threads) {
 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    // Ensure plenty of stack for libpng / stb_image on PS Vita (256 KB)
-    pthread_attr_setstacksize(&attr, 256 * 1024);
+    // Ensure plenty of stack for libpng / stb_image on PS Vita
+    pthread_attr_setstacksize(&attr, fh_config::kImageLoaderStackBytes);
 
     for (int i = 0; i < num_threads; ++i) {
         pthread_t tid{};
