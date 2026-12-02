@@ -8,7 +8,7 @@
 
 ## 2. Vita Patches
 
-All portability patches are version-controlled in [src/hermes/vita_compat/](../src/hermes/vita_compat/) and applied automatically during [Docker Build](../docker/hermes-vita.Dockerfile):
+All portability patches are version-controlled in [src/native/hermes/vita_compat/](../src/native/hermes/vita_compat/) and applied automatically during [Docker Build](../docker/hermes-vita.Dockerfile):
 
 - **`lib/Support/OSCompatVita.cpp`:**
   - **Change:** New file (modeled on `OSCompatEmscripten.cpp`)
@@ -46,10 +46,10 @@ All portability patches are version-controlled in [src/hermes/vita_compat/](../s
 
 ## 3. Critical Vita Linker & Runtime Notes
  - **Weak `pthread` symbols:** VitaSDK links `pthread` lazily, leaving `pthread_once` unresolved for `std::call_once` (`hermes::vm::buildMetadataTable`). [CMakeLists.txt](../CMakeLists.txt) links `-Wl,--whole-archive pthread -Wl,--no-whole-archive`.
- - **Isolated 48 MB `HermesHeap` Pool:** Hermes's HadesGC allocates 4 MB-aligned segments via `memalign(4 MB, 4 MB)`. On PS Vita, allocating those out of `newlib`'s `dlmalloc` heap causes fragmentation failures when `Canvas2D` allocations interleave. [CMakeLists.txt](../CMakeLists.txt) passes `-Wl,--wrap=memalign -Wl,--wrap=free`, and [src/main.cpp](../src/main.cpp) reserves a dedicated **48 MB** `sceKernelAllocMemBlock` pool at startup (before `vitaGL`/SDL2) so 4 MB HadesGC segments never collide with `newlib` heap fragmentation.
+ - **Isolated 48 MB `HermesHeap` Pool:** Hermes's HadesGC allocates 4 MB-aligned segments via `memalign(4 MB, 4 MB)`. On PS Vita, allocating those out of `newlib`'s `dlmalloc` heap causes fragmentation failures when `Canvas2D` allocations interleave. [CMakeLists.txt](../CMakeLists.txt) passes `-Wl,--wrap=memalign -Wl,--wrap=free`, and [src/native/main.cpp](../src/native/main.cpp) reserves a dedicated **48 MB** `sceKernelAllocMemBlock` pool at startup (before `vitaGL`/SDL2) so 4 MB HadesGC segments never collide with `newlib` heap fragmentation.
  - **Release ABI match:** Because `libhermesvm_a.a` is built with `-DNDEBUG`, both `aot_js` and `fear_and_hunger` define `NDEBUG` so generated C units reference `_sh_model_s22_p4`.
- - **No re-entrant `evaluateSHUnit()`:** Calling `evaluateSHUnit()` inside a JSI `HostFunction` (`__native.evalScript`) corrupts the active interpreter frame. [JsRuntime::eval_script_from_js()](../src/hermes/runtime.cpp) queues nested script loads when `eval_depth_ > 0` and flushes them at top-level.
- - **Shutdown GC finalizer safety:** [JsRuntime::shutdown()](../src/hermes/runtime.cpp) sets `shutting_down_ = true` before destroying `rt_` so `~CanvasHandleState` finalizers don't touch the renderer during teardown.
+ - **No re-entrant `evaluateSHUnit()`:** Calling `evaluateSHUnit()` inside a JSI `HostFunction` (`__native.evalScript`) corrupts the active interpreter frame. [JsRuntime::eval_script_from_js()](../src/native/hermes/runtime.cpp) queues nested script loads when `eval_depth_ > 0` and flushes them at top-level.
+ - **Shutdown GC finalizer safety:** [JsRuntime::shutdown()](../src/native/hermes/runtime.cpp) sets `shutting_down_ = true` before destroying `rt_` so `~CanvasHandleState` finalizers don't touch the renderer during teardown.
 
 ## 4. Build & VM Tuning
 
@@ -58,14 +58,14 @@ Verified against the VitaSDK toolchain in [docker/hermes-vita.Dockerfile](../doc
 - **CPU flags need nothing added.** `arm-vita-eabi-gcc` 15.2 is configured `--with-arch=armv7-a --with-tune=cortex-a9 --with-fpu=neon --with-float=hard`, and reports defaults of `-march=armv7-a+simd -mtune=cortex-a9 -mfpu=neon -mfloat-abi=hard`. Passing `-mcpu=cortex-a9` or `-mfpu=neon` explicitly changes nothing.
 - **`-mthumb` is the default**, which is the one CPU choice actually open. Thumb-2 is ~30% denser (the Cortex-A9 has a 32 KB I-cache) and usually within a few percent of ARM mode, so it stays the default; `cmake -DMV_ARM_MODE=ON` switches to `-marm` for an on-device A/B.
 - **`-O2` was silently downgrading the toolchain's Release default.** `vita.toolchain.cmake` sets `CMAKE_C[XX]_FLAGS_RELEASE` to `-O3 -DNDEBUG`, and `target_compile_options()` appends after it, so the last `-O` wins. The native runtime and `stb_vorbis` were therefore built at `-O2` while `libhermesvm_a.a` was at `-O3`. The level is now an explicit knob: `MV_OPT_NATIVE` (`-O3`, for the renderer/Canvas2D/tilemap/mixer loops) and `MV_OPT_AOT` (`-O2`, since the 55 generated units are mostly VM calls where `-O3` mainly inflates code size).
-- **HadesGC init size == max size (48 MB).** [src/main.cpp](../src/main.cpp) already reserves the full 48 MB as a dedicated `sceKernelAllocMemBlock` pool before vitaGL/SDL2 start, so a 24 MB initial size saved no memory -- it only made the GC collect against a lower threshold and grow in 4 MB steps during play.
+- **HadesGC init size == max size (48 MB).** [src/native/main.cpp](../src/native/main.cpp) already reserves the full 48 MB as a dedicated `sceKernelAllocMemBlock` pool before vitaGL/SDL2 start, so a 24 MB initial size saved no memory -- it only made the GC collect against a lower threshold and grow in 4 MB steps during play.
 
 ### Static Builtins
 
 `shermes` supports `-fstatic-builtins`, which turns recognised builtin calls into direct `CallBuiltin` dispatch and freezes those builtins at runtime. It is **not** enabled, for two measured reasons:
 
 - The builtin list (`hermes/FrontEndDefs/Builtins.def`, 29 entries) covers `Math.*`, `Object.*`, `JSON.parse`/`stringify`, `Array.from`/`isArray` and `String.fromCharCode` -- but **no** `Array.prototype.*` or `String.prototype.*` methods, and not `Math.random`. The hot MV paths lean on array and string instance methods, so the upside is modest.
-- The list includes `NORMAL_METHOD(globalThis, eval)`, and [src/shim/env.js](../src/shim/env.js) deliberately replaces `global.eval` with a fast path for literal plugin parameters (`'true'`/`'false'`/numbers), avoiding ~3.8 ms of Hermes parsing per call across 139+ Yanfly param evals at boot. Freezing `eval` would either reject that override or bypass it.
+- The list includes `NORMAL_METHOD(globalThis, eval)`, and [src/shim/core/env.js](../src/shim/core/env.js) deliberately replaces `global.eval` with a fast path for literal plugin parameters (`'true'`/`'false'`/numbers), avoiding ~3.8 ms of Hermes parsing per call across 139+ Yanfly param evals at boot. Freezing `eval` would either reject that override or bypass it.
 
 A scan of the 8 core scripts and 46 enabled plugins found **zero** overwrites of real builtins (only 7 additions of new names such as `Array.prototype.clone` and `Math.randomInt`, which are safe). So the only blocker is our own `eval` override. If static builtins is ever wanted, the route is to convert that fast path from a global override into patched call sites in [tools/js_patch.py](../tools/js_patch.py), the same technique already used for lexical `eval`.
 

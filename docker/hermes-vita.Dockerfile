@@ -12,8 +12,8 @@ RUN git clone --depth 1 --branch static_h https://github.com/facebook/hermes.git
     && cd /tmp/hermes \
     && (git checkout ${HERMES_COMMIT} || (git fetch --depth 1 origin ${HERMES_COMMIT} && git checkout FETCH_HEAD))
 
-COPY src/hermes/vita_compat/hermes-vita.patch /tmp/hermes-vita.patch
-COPY src/hermes/vita_compat/OSCompatVita.cpp /tmp/hermes/lib/Support/OSCompatVita.cpp
+COPY src/native/hermes/vita_compat/hermes-vita.patch /tmp/hermes-vita.patch
+COPY src/native/hermes/vita_compat/OSCompatVita.cpp /tmp/hermes/lib/Support/OSCompatVita.cpp
 RUN cd /tmp/hermes && git apply /tmp/hermes-vita.patch
 
 # 1. Build host shermes + hermesc + prebuilt internal/extensions bytecode

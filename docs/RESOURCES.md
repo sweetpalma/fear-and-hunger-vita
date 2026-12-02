@@ -116,6 +116,6 @@ What it does:
 ## 6. External Dependencies & Tooling
 
 - **Static Hermes**: MIT-licensed AOT JS compiler & VM, built into the `fear-and-hunger-vita` Docker image via [docker/hermes-vita.Dockerfile](../docker/hermes-vita.Dockerfile).
-- **STB single-header libraries** (`src/vendor/stb`): `stb_image.h`, `stb_truetype.h`, `stb_vorbis.c` (Public Domain / MIT).
+- **STB single-header libraries** (`src/native/vendor/stb`): `stb_image.h`, `stb_truetype.h`, `stb_vorbis.c` (Public Domain / MIT).
 - **SDL2, libpng, zlib** (bundled in `vitasdk/vitasdk` Docker image with `vitaGL` for PS Vita).
-- **Pillow + numpy + lz4** (in [docker/bundle.Dockerfile](../docker/bundle.Dockerfile)) for `MVT2`/`MVTX` pre-decoding; C++ decompression uses a zero-dependency inline LZ4 raw-block decoder in [src/canvas2d.cpp](../src/canvas2d.cpp).
+- **Pillow + numpy + lz4** (in [docker/bundle.Dockerfile](../docker/bundle.Dockerfile)) for `MVT2`/`MVTX` pre-decoding; C++ decompression uses a zero-dependency inline LZ4 raw-block decoder in [src/native/gfx/canvas2d.cpp](../src/native/gfx/canvas2d.cpp).

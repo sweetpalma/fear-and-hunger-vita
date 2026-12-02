@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 if(DEFINED ENV{VITASDK} AND VITA)
-    include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+	include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 endif()
 
 project(fear_and_hunger_vita C CXX)
@@ -13,30 +13,30 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # --- Locate Static Hermes SDK ---
 set(HERMES_SDK_DIR "" CACHE PATH "Path to installed Static Hermes SDK (e.g. /opt/hermes-vita)")
 if(NOT HERMES_SDK_DIR AND DEFINED ENV{HERMES_VITA_SDK} AND VITA AND EXISTS "$ENV{HERMES_VITA_SDK}/lib/libhermesvm_a.a")
-    set(HERMES_SDK_DIR "$ENV{HERMES_VITA_SDK}")
+	set(HERMES_SDK_DIR "$ENV{HERMES_VITA_SDK}")
 endif()
 
 if(HERMES_SDK_DIR AND EXISTS "${HERMES_SDK_DIR}/lib/libhermesvm_a.a")
-    set(HERMES_INCLUDE_DIRS "${HERMES_SDK_DIR}/include")
-    set(HERMES_VM_LIB "${HERMES_SDK_DIR}/lib/libhermesvm_a.a")
-    set(HERMES_JSI_LIB "${HERMES_SDK_DIR}/lib/libjsi.a")
-    set(HERMES_BOOST_CONTEXT_LIB "")
+	set(HERMES_INCLUDE_DIRS "${HERMES_SDK_DIR}/include")
+	set(HERMES_VM_LIB "${HERMES_SDK_DIR}/lib/libhermesvm_a.a")
+	set(HERMES_JSI_LIB "${HERMES_SDK_DIR}/lib/libjsi.a")
+	set(HERMES_BOOST_CONTEXT_LIB "")
 else()
-    if(VITA)
-        set(HERMES_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/hermes_vita" CACHE PATH "Path to Hermes build directory")
-    else()
-        set(HERMES_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/hermes_macos" CACHE PATH "Path to Hermes build directory")
-    endif()
-    set(HERMES_INCLUDE_DIRS
-        "${CMAKE_SOURCE_DIR}/build/hermes_src/include"
-        "${CMAKE_SOURCE_DIR}/build/hermes_src/API"
-        "${CMAKE_SOURCE_DIR}/build/hermes_src/API/jsi"
-        "${CMAKE_SOURCE_DIR}/build/hermes_src/public"
-        "${HERMES_BUILD_DIR}/lib/config"
-    )
-    set(HERMES_VM_LIB "${HERMES_BUILD_DIR}/lib/libhermesvm_a.a")
-    set(HERMES_JSI_LIB "${HERMES_BUILD_DIR}/jsi/libjsi.a")
-    set(HERMES_BOOST_CONTEXT_LIB "${HERMES_BUILD_DIR}/external/boost/boost_1_86_0/libs/context/libboost_context.a")
+	if(VITA)
+		set(HERMES_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/hermes_vita" CACHE PATH "Path to Hermes build directory")
+	else()
+		set(HERMES_BUILD_DIR "${CMAKE_SOURCE_DIR}/build/hermes_macos" CACHE PATH "Path to Hermes build directory")
+	endif()
+	set(HERMES_INCLUDE_DIRS
+		"${CMAKE_SOURCE_DIR}/build/hermes_src/include"
+		"${CMAKE_SOURCE_DIR}/build/hermes_src/API"
+		"${CMAKE_SOURCE_DIR}/build/hermes_src/API/jsi"
+		"${CMAKE_SOURCE_DIR}/build/hermes_src/public"
+		"${HERMES_BUILD_DIR}/lib/config"
+	)
+	set(HERMES_VM_LIB "${HERMES_BUILD_DIR}/lib/libhermesvm_a.a")
+	set(HERMES_JSI_LIB "${HERMES_BUILD_DIR}/jsi/libjsi.a")
+	set(HERMES_BOOST_CONTEXT_LIB "${HERMES_BUILD_DIR}/external/boost/boost_1_86_0/libs/context/libboost_context.a")
 endif()
 
 # --- Optimisation levels ---
@@ -60,7 +60,7 @@ set(MV_OPT_AOT    "-O2" CACHE STRING "Optimisation level for the shermes-generat
 # guess: cmake -DMV_ARM_MODE=ON.
 option(MV_ARM_MODE "Compile for ARM mode instead of the toolchain default Thumb-2" OFF)
 if(MV_ARM_MODE AND VITA)
-    add_compile_options(-marm)
+	add_compile_options(-marm)
 endif()
 
 # --- AOT-compiled JS units (bootstrap + RPG Maker MV core + 46 plugins) ---
@@ -71,113 +71,113 @@ target_include_directories(aot_js PRIVATE ${HERMES_INCLUDE_DIRS})
 target_compile_definitions(aot_js PRIVATE NDEBUG)
 target_compile_options(aot_js PRIVATE ${MV_OPT_AOT} -w)
 if(VITA)
-    target_compile_options(aot_js PRIVATE -ffunction-sections -fdata-sections)
+	target_compile_options(aot_js PRIVATE -ffunction-sections -fdata-sections)
 endif()
 
 # --- stb_vorbis (compiled as C for fast Vita ARM decoding) ---
-add_library(stb_vorbis STATIC src/vendor/stb/stb_vorbis.c)
-target_include_directories(stb_vorbis PUBLIC src/vendor/stb)
+add_library(stb_vorbis STATIC src/native/vendor/stb/stb_vorbis.c)
+target_include_directories(stb_vorbis PUBLIC src/native/vendor/stb)
 target_compile_options(stb_vorbis PRIVATE ${MV_OPT_NATIVE} -w)
 
 # --- Main runtime ---
 add_executable(fear_and_hunger
-    src/main.cpp
-    src/platform.cpp
-    src/canvas2d.cpp
-    src/image_loader.cpp
-    src/renderer.cpp
-    src/tilemap_renderer.cpp
-    src/audio.cpp
-    src/hermes/runtime.cpp
-    src/hermes/bindings_fs.cpp
-    src/hermes/bindings_canvas.cpp
-    src/hermes/bindings_render.cpp
-    src/hermes/bindings_audio.cpp
+	src/native/main.cpp
+	src/native/platform/platform.cpp
+	src/native/gfx/canvas2d.cpp
+	src/native/gfx/image_loader.cpp
+	src/native/gfx/renderer.cpp
+	src/native/gfx/tilemap_renderer.cpp
+	src/native/audio/audio.cpp
+	src/native/hermes/runtime.cpp
+	src/native/hermes/bindings_fs.cpp
+	src/native/hermes/bindings_canvas.cpp
+	src/native/hermes/bindings_render.cpp
+	src/native/hermes/bindings_audio.cpp
 )
 target_compile_definitions(fear_and_hunger PRIVATE NDEBUG)
 target_include_directories(fear_and_hunger PRIVATE
-    src
-    src/vendor/stb
-    ${HERMES_INCLUDE_DIRS}
+	src/native
+	src/native/vendor/stb
+	${HERMES_INCLUDE_DIRS}
 )
 target_link_libraries(fear_and_hunger PRIVATE
-    aot_js
-    "${HERMES_VM_LIB}"
-    "${HERMES_JSI_LIB}"
-    stb_vorbis
+	aot_js
+	"${HERMES_VM_LIB}"
+	"${HERMES_JSI_LIB}"
+	stb_vorbis
 )
 if(HERMES_BOOST_CONTEXT_LIB AND EXISTS "${HERMES_BOOST_CONTEXT_LIB}")
-    target_link_libraries(fear_and_hunger PRIVATE "${HERMES_BOOST_CONTEXT_LIB}")
+	target_link_libraries(fear_and_hunger PRIVATE "${HERMES_BOOST_CONTEXT_LIB}")
 endif()
 
 if(VITA)
-    set(VITA_APP_NAME "Fear & Hunger")
-    set(VITA_TITLEID  "FNHV00001")
-    set(VITA_VERSION  "01.00")
+	set(VITA_APP_NAME "Fear & Hunger")
+	set(VITA_TITLEID  "FNHV00001")
+	set(VITA_VERSION  "01.00")
 
-    target_compile_definitions(fear_and_hunger PRIVATE PLATFORM_VITA=1 USE_LIBPNG=1)
-    target_compile_options(fear_and_hunger PRIVATE ${MV_OPT_NATIVE} -ffunction-sections -fdata-sections)
-    target_link_options(fear_and_hunger PRIVATE -Wl,--gc-sections -Wl,--wrap=memalign -Wl,--wrap=free -Wl,--wrap=invoke_splashscreen)
-    find_package(SDL2 REQUIRED)
-    target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIRS})
-    target_link_libraries(fear_and_hunger PRIVATE
-        ${SDL2_LIBRARIES}
-        png
-        z
-        vitaGL
-        vitashark
-        SceShaccCgExt
-        taihen_stub
-        SceDisplay_stub
-        SceGxm_stub
-        SceSysmodule_stub
-        SceCtrl_stub
-        SceTouch_stub
-        SceAudio_stub
-        ScePower_stub
-        SceCommonDialog_stub
-        SceAppMgr_stub
-        m
-        -Wl,--whole-archive
-        pthread
-        -Wl,--no-whole-archive
-    )
+	target_compile_definitions(fear_and_hunger PRIVATE PLATFORM_VITA=1 USE_LIBPNG=1)
+	target_compile_options(fear_and_hunger PRIVATE ${MV_OPT_NATIVE} -ffunction-sections -fdata-sections)
+	target_link_options(fear_and_hunger PRIVATE -Wl,--gc-sections -Wl,--wrap=memalign -Wl,--wrap=free -Wl,--wrap=invoke_splashscreen)
+	find_package(SDL2 REQUIRED)
+	target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIRS})
+	target_link_libraries(fear_and_hunger PRIVATE
+		${SDL2_LIBRARIES}
+		png
+		z
+		vitaGL
+		vitashark
+		SceShaccCgExt
+		taihen_stub
+		SceDisplay_stub
+		SceGxm_stub
+		SceSysmodule_stub
+		SceCtrl_stub
+		SceTouch_stub
+		SceAudio_stub
+		ScePower_stub
+		SceCommonDialog_stub
+		SceAppMgr_stub
+		m
+		-Wl,--whole-archive
+		pthread
+		-Wl,--no-whole-archive
+	)
 
-    vita_create_self(eboot.bin fear_and_hunger UNSAFE)
-    vita_create_vpk(funger.vpk ${VITA_TITLEID} eboot.bin
-        VERSION ${VITA_VERSION}
-        NAME "${VITA_APP_NAME}"
-        FILE src/livearea/icon0.png sce_sys/icon0.png
-        FILE src/livearea/bg.png sce_sys/livearea/contents/bg.png
-        FILE src/livearea/startup.png sce_sys/livearea/contents/startup.png
-        FILE src/livearea/template.xml sce_sys/livearea/contents/template.xml
-    )
+	vita_create_self(eboot.bin fear_and_hunger UNSAFE)
+	vita_create_vpk(funger.vpk ${VITA_TITLEID} eboot.bin
+		VERSION ${VITA_VERSION}
+		NAME "${VITA_APP_NAME}"
+		FILE src/livearea/icon0.png sce_sys/icon0.png
+		FILE src/livearea/bg.png sce_sys/livearea/contents/bg.png
+		FILE src/livearea/startup.png sce_sys/livearea/contents/startup.png
+		FILE src/livearea/template.xml sce_sys/livearea/contents/template.xml
+	)
 else()
-    # macOS / Linux desktop build
-    find_path(SDL2_INCLUDE_DIR SDL.h
-        HINTS /opt/homebrew/include/SDL2 /usr/local/include/SDL2 /usr/include/SDL2
-    )
-    find_library(SDL2_LIBRARY SDL2
-        HINTS /opt/homebrew/lib /usr/local/lib /usr/lib
-    )
-    if(NOT SDL2_INCLUDE_DIR OR NOT SDL2_LIBRARY)
-        message(FATAL_ERROR "SDL2 not found. Install via brew install sdl2.")
-    endif()
-    find_path(PNG_INCLUDE_DIR png.h
-        HINTS /opt/homebrew/include /usr/local/include /usr/include
-    )
-    find_library(PNG_LIBRARY png
-        HINTS /opt/homebrew/lib /usr/local/lib /usr/lib
-    )
-    target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIR})
-    if(APPLE)
-        target_link_libraries(fear_and_hunger PRIVATE "-framework CoreFoundation")
-    endif()
-    if(PNG_INCLUDE_DIR AND PNG_LIBRARY)
-        target_compile_definitions(fear_and_hunger PRIVATE USE_LIBPNG=1)
-        target_include_directories(fear_and_hunger PRIVATE ${PNG_INCLUDE_DIR})
-        target_link_libraries(fear_and_hunger PRIVATE ${SDL2_LIBRARY} ${PNG_LIBRARY} z m pthread)
-    else()
-        target_link_libraries(fear_and_hunger PRIVATE ${SDL2_LIBRARY} m pthread)
-    endif()
+	# macOS / Linux desktop build
+	find_path(SDL2_INCLUDE_DIR SDL.h
+		HINTS /opt/homebrew/include/SDL2 /usr/local/include/SDL2 /usr/include/SDL2
+	)
+	find_library(SDL2_LIBRARY SDL2
+		HINTS /opt/homebrew/lib /usr/local/lib /usr/lib
+	)
+	if(NOT SDL2_INCLUDE_DIR OR NOT SDL2_LIBRARY)
+		message(FATAL_ERROR "SDL2 not found. Install via brew install sdl2.")
+	endif()
+	find_path(PNG_INCLUDE_DIR png.h
+		HINTS /opt/homebrew/include /usr/local/include /usr/include
+	)
+	find_library(PNG_LIBRARY png
+		HINTS /opt/homebrew/lib /usr/local/lib /usr/lib
+	)
+	target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIR})
+	if(APPLE)
+		target_link_libraries(fear_and_hunger PRIVATE "-framework CoreFoundation")
+	endif()
+	if(PNG_INCLUDE_DIR AND PNG_LIBRARY)
+		target_compile_definitions(fear_and_hunger PRIVATE USE_LIBPNG=1)
+		target_include_directories(fear_and_hunger PRIVATE ${PNG_INCLUDE_DIR})
+		target_link_libraries(fear_and_hunger PRIVATE ${SDL2_LIBRARY} ${PNG_LIBRARY} z m pthread)
+	else()
+		target_link_libraries(fear_and_hunger PRIVATE ${SDL2_LIBRARY} m pthread)
+	endif()
 endif()

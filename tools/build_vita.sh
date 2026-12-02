@@ -19,9 +19,9 @@ cd "${ROOT_DIR}"
 python3 tools/js_compile.py "$@"
 
 cmake -B build/vita \
-    -DCMAKE_TOOLCHAIN_FILE="${VITASDK}/share/vita.toolchain.cmake" \
-    -DVITA=ON \
-    -DCMAKE_BUILD_TYPE=Release
+	-DCMAKE_TOOLCHAIN_FILE="${VITASDK}/share/vita.toolchain.cmake" \
+	-DVITA=ON \
+	-DCMAKE_BUILD_TYPE=Release
 cmake --build build/vita -j"$(nproc)"
 
 cp build/vita/funger.vpk build/funger.vpk

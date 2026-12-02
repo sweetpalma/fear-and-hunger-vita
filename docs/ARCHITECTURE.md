@@ -30,13 +30,13 @@ flowchart TD
     end
 
     subgraph Native["C++17 Native Runtime (src/)"]
-        Hermes["Static Hermes VM <br/>(src/hermes/)"]
-        Loader["Async ImageLoader<br/>(src/image_loader.cpp)"]
-        C2D["GPU Canvas2D<br/>(src/vendor/)"]
-        Tile["GPU Tile Maps<br/>(src/tilemap_renderer.cpp)"]
-        Ren["Hardware 2D Renderer (src/renderer.cpp)"]
-        Aud["Audio Mixer (src/audio.cpp)"]
-        VFS["Platform Code (src/platform.cpp)"]
+        Hermes["Static Hermes VM <br/>(src/native/hermes/)"]
+        Loader["Async ImageLoader<br/>(src/native/gfx/image_loader.cpp)"]
+        C2D["GPU Canvas2D<br/>(src/native/vendor/)"]
+        Tile["GPU Tile Maps<br/>(src/native/gfx/tilemap_renderer.cpp)"]
+        Ren["Hardware 2D Renderer (src/native/gfx/renderer.cpp)"]
+        Aud["Audio Mixer (src/native/audio/audio.cpp)"]
+        VFS["Platform Code (src/native/platform/platform.cpp)"]
     end
 
     subgraph OS["Target Platforms"]
@@ -69,25 +69,25 @@ flowchart TD
 
 ## 3. Component Breakdown
 
-- **[src/vita_config.h](../src/vita_config.h):**
+- **[src/native/vita_config.h](../src/native/vita_config.h):**
   - **Responsibility:** Single source of truth (`namespace mv_config`) for all runtime memory, cache, and threading budgets across Vita and desktop builds (heaps, Hermes GC pool, VRAM cache, Canvas2D CPU cap, ImageLoader threads/stack, and Audio mixer limits).
-- **[src/main.cpp](../src/main.cpp):**
-  - **Responsibility:** Entry point, Vita stack/heap and isolated Hermes pool declarations (sized from [src/vita_config.h](../src/vita_config.h)), SDL2 window & input loop, deadline-based frame pacing (`MV.flags.frameCap` via `__native.setFrameCap`), and 60-frame `Heartbeat:` telemetry.
-- **[src/platform.cpp](../src/platform.cpp):**
+- **[src/native/main.cpp](../src/native/main.cpp):**
+  - **Responsibility:** Entry point, Vita stack/heap and isolated Hermes pool declarations (sized from [src/native/vita_config.h](../src/native/vita_config.h)), SDL2 window & input loop, deadline-based frame pacing (`MV.flags.frameCap` via `__native.setFrameCap`), and 60-frame `Heartbeat:` telemetry.
+- **[src/native/platform/platform.cpp](../src/native/platform/platform.cpp):**
   - **Responsibility:** Cross-platform paths, Vita clock boost (`444 MHz`), debug logger, buffered streaming file writer (`open_write_stream` / `write_stream_chunk` / `close_write_stream`), and PAK single-file virtual archive loader (single-read TOC and zero-copy `read_file_text()` on Vita).
-- **[src/hermes/runtime.cpp](../src/hermes/runtime.cpp):**
+- **[src/native/hermes/runtime.cpp](../src/native/hermes/runtime.cpp):**
   - **Responsibility:** Static Hermes VM lifecycle (init/max Vita GC heap sized to `mv_config::kHermesHeapBytes`), AoT unit lookup and execution (`mv_find_aot_unit`), deferred script queue, frame tick, and async image completion flush with automatic CPU pixel eviction above `mv_config::kVitaMaxCanvasCpuBytes`.
-- **[src/hermes/bindings_*.cpp](../src/hermes/bindings_internal.h):**
+- **[src/native/hermes/bindings_*.cpp](../src/native/hermes/bindings_internal.h):**
   - **Responsibility:** Modular JSI host bindings split across `bindings_fs.cpp`, `bindings_canvas.cpp`, `bindings_render.cpp`, and `bindings_audio.cpp`.
-- **[src/image_loader.cpp](../src/image_loader.cpp):**
+- **[src/native/gfx/image_loader.cpp](../src/native/gfx/image_loader.cpp):**
   - **Responsibility:** Multi-threaded `pthread` worker pool (`mv_config::kImageLoaderThreads` threads, `mv_config::kImageLoaderStackBytes` stack each) that reads and decodes `.mvtex`/`.png` images on Vita's idle CPU cores without blocking the main thread.
-- **[src/canvas2d.cpp](../src/canvas2d.cpp):**
+- **[src/native/gfx/canvas2d.cpp](../src/native/gfx/canvas2d.cpp):**
   - **Responsibility:** Lazy-allocated Canvas2D (0 bytes for empty/cleared mutable canvases), on-demand reloadable file-backed surfaces, zero-dependency **LZ4 `MVT2` (16-bit/half-res) & `MVTX` (32-bit)** decoder (`~30×` faster than `libpng`).
-- **[src/tilemap_renderer.cpp](../src/tilemap_renderer.cpp):**
+- **[src/native/gfx/tilemap_renderer.cpp](../src/native/gfx/tilemap_renderer.cpp):**
   - **Responsibility:** Batched GPU tilemap renderer drawing visible `18×14` lower/upper layers pass-by-pass, with animated autotiles (`A1`–`A4`) straight from GPU textures.
-- **[src/renderer.cpp](../src/renderer.cpp):**
+- **[src/native/gfx/renderer.cpp](../src/native/gfx/renderer.cpp):**
   - **Responsibility:** Hardware-accelerated SDL OpenGLES renderer. Immediately drops CPU pixel buffers of file-backed images after GPU upload, enforces an LRU VRAM cache (`mv_config::kMaxVramBytes`) with OOM eviction retry, and provides a native GPU **TerraxLighting lightmap**.
-- **[src/audio.cpp](../src/audio.cpp):**
+- **[src/native/audio/audio.cpp](../src/native/audio/audio.cpp):**
   - **Responsibility:** Thread-safe 44.1 kHz stereo SDL audio mixer decoding with per-sound loop, volume, pitch, and pan.
 - **[src/shim/*.js](../src/shim):**
   - **Responsibility:** Modular JS shims bundled & compiled as (`mv_00_bootstrap.c`) - environment stubs, minimal DOM, graphical bindings, lazy loaders, deterministic scene teardown, plain JSON saves, and Vita runtime optimizations. 
@@ -159,7 +159,7 @@ Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CP
 
 ### Runtime Configuration
 
-All C++ memory, cache, and threading budgets live in `namespace mv_config` inside [src/vita_config.h](../src/vita_config.h) so the PS Vita's ~256 MB user RAM budget can be tuned in one place:
+All C++ memory, cache, and threading budgets live in `namespace mv_config` inside [src/native/vita_config.h](../src/native/vita_config.h) so the PS Vita's ~256 MB user RAM budget can be tuned in one place:
 
 | Constant (`mv_config::*`) | Vita Value | Desktop Value | Purpose |
 | :--- | :---: | :---: | :--- |
@@ -183,12 +183,12 @@ All C++ memory, cache, and threading budgets live in `namespace mv_config` insid
  - **Zero-Byte Lazy Canvas Allocation:** Newly created, resized, or fully cleared (`clearRect(0, 0, w, h)`) mutable canvases allocate **0 bytes** of CPU RAM and release any GPU texture until the first actual drawing call.
  - **Zero Texture Duplication:** Once `Renderer::sync_texture()` uploads a file-backed `.mvtex`/`.png` canvas to Vita VRAM, `Canvas2D::unload_cpu_pixels()` immediately frees its CPU pixel buffer. Unrendered file-backed images are also unloaded automatically above `kVitaMaxCanvasCpuBytes` (`24 MB`) and on scene transitions (`__native.canvasUnloadCpu()`). If evicted from the `18 MB` LRU VRAM cache or read by software `drawImage`/`getImageData`, `Canvas2D::ensure_pixels_loaded()` reloads transparently from `game.pak`.
  - **Smart Memory Management:** Before creating the next scene, destroys outgoing `Window` mutable bitmaps (`_windowBackSprite`, `_windowFrameSprite`, `_contents`), unloads unused file-backed CPU pixels, trims `ImageCache` LRU (keeping `img/system/` and the 8 most recent tilesets), and runs `__native.gc()` on battle/title transitions or when `memUsageMB > 36` or `canvasMB > 20 (map) / 28 (UI)`.
- - **Lazy Loading:** [Bundle script](../tools/bundle.py) splits `Troops.json` (221 files), `CommonEvents.json` (316 files), and heavy `MapXXX.json` event command lists (**6,125** files under `data/map_scripts/`). [Data/save module](../src/shim/data_save.js) then serves them on-demand via bounded caches (4 maps, byte-budgeted map scripts & common events, 8 troops) and clears cached maps + collects garbage before loading a save.
+ - **Lazy Loading:** [Bundle script](../tools/bundle.py) splits `Troops.json` (221 files), `CommonEvents.json` (316 files), and heavy `MapXXX.json` event command lists (**6,125** files under `data/map_scripts/`). [Data/save module](../src/shim/mv/data_save.js) then serves them on-demand via bounded caches (4 maps, byte-budgeted map scripts & common events, 8 troops) and clears cached maps + collects garbage before loading a save.
  - **Chunked Plain-JSON Saves:** Patched `StorageManager` / `DataManager.saveGameWithoutRescue` streams plain UTF-8 JSON directly to disk in 32 KB chunks (`JsonEx.stringifyToFile` via `__native.writeOpen`/`writeChunk`/`writeClose`), avoiding both `LZString.compressToBase64()`'s HiddenClass exhaustion and Hermes's `JSON.stringify` `SmallVector<char16_t>` 4 MB realloc OOM.
 
 ### Gameplay, UI & Lighting Optimizations
  
- - **Direct GPU Tilemap:** Moves all tile rendering from JavaScript to pass-batched C++ native calls (`src/tilemap_renderer.cpp`), keeping map rendering insanely fast.
+ - **Direct GPU Tilemap:** Moves all tile rendering from JavaScript to pass-batched C++ native calls (`src/native/gfx/tilemap_renderer.cpp`), keeping map rendering insanely fast.
  - **Native Lighting:** Replaces `TerraxLighting` heavy `866×630` software lightmask with a `204×156` GPU render target.
  - **GPU Window Updates:** Replaces software canvas window background tiling with a GPU-scaled rendering, saving ~10–15 MB of Canvas2D RAM in battle.
  - **Pathfinding Fix:** Builds a 1-shot O(1) spatial hash (`_fastOcc`) of non-through events for `Game_Character.findDirectionTo()` / `Game_Map.eventsXyNt()`, caps `Game_Event.searchLimit` at `8`, and adds a brief blocked chase cooldown, eliminating freezes when guards chase the player on 300+ event maps.
@@ -199,7 +199,7 @@ All C++ memory, cache, and threading budgets live in `namespace mv_config` insid
    - Staggers distant events, stationary fixed props on 100+ event maps, parallel map events, and non-dash parallel common events.
  - **Real-Time Movement Compensation:** Scales `Game_CharacterBase.distancePerFrame` and `animationWait` smoothly by delta time so walking and enemy movement run at real-time speed even on heavy maps without fixed-timestep spiral-of-death.
  - **Boot Fast Path:**
-   - `global.eval` literal fast-path (`true`/`false`/`null`/`undefined`/numbers) in [env.js](../src/shim/env.js) and AOT `YEP_MainMenuManager` `eval()` removal in [tools/js_patch.py](../tools/js_patch.py).
+   - `global.eval` literal fast-path (`true`/`false`/`null`/`undefined`/numbers) in [env.js](../src/shim/core/env.js) and AOT `YEP_MainMenuManager` `eval()` removal in [tools/js_patch.py](../tools/js_patch.py).
    - `VE_BasicModule` script discovery via `document.currentScript` and `document.getElementsByTagName('script')`.
    - `Archeia_Steamworks`, `OrangeGreenworks`, and `physical_attack_animation` disabled at compile time.
    - `MrTS_DarkRoomCovers`, `VE_FogAndOverlay`, `FilterController.updateTKMfilters()`, and software menu background Gaussian `Bitmap.blur` disabled on Vita while preserving plugin commands/variables.

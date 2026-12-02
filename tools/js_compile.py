@@ -54,10 +54,10 @@ def read_flag_names(shim_dir: Path) -> set:
     setting a property no patch ever reads.
     """
     text = (shim_dir / "registry.js").read_text(encoding="utf-8")
-    match = re.search(r"MV\.flags\s*=\s*\{(.*?)\n    \};", text, re.S)
+    match = re.search(r"MV\.flags\s*=\s*\{(.*?)\n[ \t]*\};", text, re.S)
     if not match:
         raise ValueError("Could not find the MV.flags block in registry.js")
-    return set(re.findall(r"^\s{8}([A-Za-z_]\w*)\s*:", match.group(1), re.M))
+    return set(re.findall(r"^[ \t]+([A-Za-z_]\w*)\s*:", match.group(1), re.M))
 
 
 def parse_flag_overrides(shim_dir: Path, debug: bool, flag_args) -> dict:
