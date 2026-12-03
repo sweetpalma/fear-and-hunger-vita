@@ -10,64 +10,39 @@
 		patches: [
 			'Game_Switches.prototype.setValue',
 			'Game_Variables.prototype.setValue',
+			'Game_SelfSwitches.prototype.setValue',
 			'Game_Map.prototype.requestRefresh',
 			'Game_Map.prototype.setupEvents',
 			'Game_Map.prototype.refresh'
 		]
 	}, function () {
 		// --- Eliminate 73ms/frame Game_Map.refresh() storm on dense maps (Map001: 328 events) ---
-		// 1) Skip onChange/requestRefresh when a switch/variable is written with the SAME value.
-		// 2) Track which switchIds/variableIds changed and only refresh dependent events!
+		// 1) Skip onChange/requestRefresh when a switch/variable/self-switch is written with the SAME value.
+		// 2) Track which switchIds/variableIds/self-switch events changed and only refresh dependent events!
+		// 3) Lazily build the dependency index on first refresh() too so loaded saves (which skip
+		//    setupEvents()) immediately benefit from incremental refresh instead of full 344-event scans.
 		// NOTE: Keep dependency caches in closure vars (NOT on $gameMap) so JsonEx.stringify($gameMap)
 		// never serializes them when saving (which previously caused Hermes GCBase::oom!).
 		if (typeof global.Game_Switches === 'function' && typeof global.Game_Variables === 'function' && typeof global.Game_Map === 'function') {
 			var _dirtySwitches = [];
 			var _dirtyVars = [];
+			var _dirtySelfEvents = [];
 			var _forceFullRefresh = true;
 			var _vitaMapRef = null;
+			var _vitaMapId = 0;
 			var _vitaSwDeps = null;
 			var _vitaVarDeps = null;
 			var _vitaCeSwDeps = null;
 
-			global.Game_Switches.prototype.setValue = function(switchId, value) {
-				if (switchId > 0 && switchId < $dataSystem.switches.length) {
-					var b = !!value;
-					if (!!this._data[switchId] === b) return;
-					this._data[switchId] = b;
-					_dirtySwitches.push(switchId);
-					if (typeof $gameMap !== 'undefined' && $gameMap) $gameMap._needsRefresh = true;
-				}
-			};
-
-			global.Game_Variables.prototype.setValue = function(variableId, value) {
-				if (variableId > 0 && variableId < $dataSystem.variables.length) {
-					if (typeof value === 'number') value = Math.floor(value);
-					if (this._data[variableId] === value) return;
-					this._data[variableId] = value;
-					_dirtyVars.push(variableId);
-					if (typeof $gameMap !== 'undefined' && $gameMap) $gameMap._needsRefresh = true;
-				}
-			};
-
-			var _origReqRefresh = global.Game_Map.prototype.requestRefresh;
-			global.Game_Map.prototype.requestRefresh = function(mapId) {
-				_forceFullRefresh = true;
-				return _origReqRefresh.call(this, mapId);
-			};
-
-			var _origSetupEvents = global.Game_Map.prototype.setupEvents;
-			global.Game_Map.prototype.setupEvents = function() {
-				_origSetupEvents.call(this);
-				_forceFullRefresh = true;
-				_dirtySwitches.length = 0;
-				_dirtyVars.length = 0;
-
+			function _buildDeps(map) {
+				if (!map || !map._events || typeof $dataMap === 'undefined' || !$dataMap) return;
 				// Build switch/variable -> event dependency maps for incremental refresh.
 				// (The filtered events() list is cached by 'gameplay.events' instead.)
 				var swDeps = {};
 				var varDeps = {};
-				for (var i = 0; i < this._events.length; i++) {
-					var ev = this._events[i];
+				var evs = map._events;
+				for (var i = 0; i < evs.length; i++) {
+					var ev = evs[i];
 					if (!ev) continue;
 					var dataEv = ev.event();
 					if (dataEv && dataEv.pages) {
@@ -90,26 +65,92 @@
 					}
 				}
 				var ceSwDeps = {};
-				for (var j = 0; j < this._commonEvents.length; j++) {
-					var ce = this._commonEvents[j];
-					var ceData = ce && ce.event();
-					if (ceData && ceData.switchId) {
-						if (!ceSwDeps[ceData.switchId]) ceSwDeps[ceData.switchId] = [];
-						ceSwDeps[ceData.switchId].push(ce);
+				var ces = map._commonEvents;
+				if (ces) {
+					for (var j = 0; j < ces.length; j++) {
+						var ce = ces[j];
+						var ceData = ce && ce.event();
+						if (ceData && ceData.switchId) {
+							if (!ceSwDeps[ceData.switchId]) ceSwDeps[ceData.switchId] = [];
+							ceSwDeps[ceData.switchId].push(ce);
+						}
 					}
 				}
-				_vitaMapRef = this;
+				_vitaMapRef = map;
+				_vitaMapId = map._mapId || 0;
 				_vitaSwDeps = swDeps;
 				_vitaVarDeps = varDeps;
 				_vitaCeSwDeps = ceSwDeps;
+			}
+
+			global.Game_Switches.prototype.setValue = function(switchId, value) {
+				if (switchId > 0 && switchId < $dataSystem.switches.length) {
+					var b = !!value;
+					if (!!this._data[switchId] === b) return;
+					this._data[switchId] = b;
+					_dirtySwitches.push(switchId);
+					if (typeof $gameMap !== 'undefined' && $gameMap) $gameMap._needsRefresh = true;
+				}
+			};
+
+			global.Game_Variables.prototype.setValue = function(variableId, value) {
+				if (variableId > 0 && variableId < $dataSystem.variables.length) {
+					if (typeof value === 'number') value = Math.floor(value);
+					if (this._data[variableId] === value) return;
+					this._data[variableId] = value;
+					_dirtyVars.push(variableId);
+					if (typeof $gameMap !== 'undefined' && $gameMap) $gameMap._needsRefresh = true;
+				}
+			};
+
+			if (typeof global.Game_SelfSwitches === 'function') {
+				global.Game_SelfSwitches.prototype.setValue = function(key, value) {
+					var b = !!value;
+					if (!!this._data[key] === b) return;
+					if (b) {
+						this._data[key] = true;
+					} else {
+						delete this._data[key];
+					}
+					if (typeof $gameMap !== 'undefined' && $gameMap) {
+						if (Array.isArray(key) && key.length >= 2) {
+							if (key[0] === $gameMap._mapId) {
+								_dirtySelfEvents.push(key[1]);
+								$gameMap._needsRefresh = true;
+							}
+						} else {
+							_forceFullRefresh = true;
+							$gameMap._needsRefresh = true;
+						}
+					}
+				};
+			}
+
+			var _origReqRefresh = global.Game_Map.prototype.requestRefresh;
+			global.Game_Map.prototype.requestRefresh = function(mapId) {
+				_forceFullRefresh = true;
+				return _origReqRefresh.call(this, mapId);
+			};
+
+			var _origSetupEvents = global.Game_Map.prototype.setupEvents;
+			global.Game_Map.prototype.setupEvents = function() {
+				_origSetupEvents.call(this);
+				_forceFullRefresh = true;
+				_dirtySwitches.length = 0;
+				_dirtyVars.length = 0;
+				_dirtySelfEvents.length = 0;
+				_buildDeps(this);
 			};
 
 			var _origMapRefresh = global.Game_Map.prototype.refresh;
 			global.Game_Map.prototype.refresh = function() {
-				if (_forceFullRefresh || this !== _vitaMapRef || !_vitaSwDeps) {
+				var needBuild = (this !== _vitaMapRef || this._mapId !== _vitaMapId || !_vitaSwDeps);
+				if (_forceFullRefresh || needBuild) {
+					if (needBuild) _buildDeps(this);
 					_forceFullRefresh = false;
 					_dirtySwitches.length = 0;
 					_dirtyVars.length = 0;
+					_dirtySelfEvents.length = 0;
 					return _origMapRefresh.call(this);
 				}
 				var refreshedAny = false;
@@ -131,8 +172,13 @@
 						for (var n = 0; n < vevs.length; n++) { vevs[n].refresh(); refreshedAny = true; }
 					}
 				}
+				for (var s = 0; s < _dirtySelfEvents.length; s++) {
+					var sev = this._events[_dirtySelfEvents[s]];
+					if (sev) { sev.refresh(); refreshedAny = true; }
+				}
 				_dirtySwitches.length = 0;
 				_dirtyVars.length = 0;
+				_dirtySelfEvents.length = 0;
 				if (refreshedAny) this.refreshTileEvents();
 				this._needsRefresh = false;
 			};
