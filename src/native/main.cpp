@@ -1,5 +1,6 @@
 #include "audio/audio.h"
 #include "gfx/canvas2d.h"
+#include "gfx/error_screen.h"
 #include "hermes/runtime.h"
 #include "platform/platform.h"
 #include "gfx/renderer.h"
@@ -7,6 +8,7 @@
 
 #include <SDL.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -271,6 +273,68 @@ int main(int argc, char** argv) {
 
 	Renderer renderer;
 	if (!renderer.init(816, 624, headless)) {
+		return 1;
+	}
+
+	// Without usable game data every subsequent eval_file() fails and the
+	// process used to exit straight into a black screen with nothing but
+	// debug.log to explain it. Say so on screen instead. This has to come after
+	// renderer.init() to have somewhere to draw, but before the first
+	// eval_file(). Damaged data gets its own message: "copy game.pak over" is
+	// the wrong advice when the file is already there and broken.
+	const platform::GameDataStatus data_status = platform::game_data_status();
+	if (data_status != platform::GameDataStatus::Ok) {
+		const bool corrupt = (data_status == platform::GameDataStatus::Corrupt);
+		platform::log_error("Cannot boot: game data %s (game_dir=%s)%s%s",
+							corrupt ? "is damaged" : "not found",
+							platform::game_dir().c_str(),
+							platform::game_data_detail().empty() ? "" : " -- ",
+							platform::game_data_detail().c_str());
+
+		std::vector<std::string> msg;
+		if (corrupt) {
+			msg.push_back("GAME DATA IS DAMAGED");
+			msg.push_back("");
+			if (!platform::game_data_detail().empty()) {
+				msg.push_back(platform::game_data_detail());
+				msg.push_back("");
+			}
+#ifdef PLATFORM_VITA
+			msg.push_back("COPY GAME.PAK TO");
+			msg.push_back("UX0:DATA/FUNGER/ AGAIN");
+			msg.push_back("OR REBUILD IT IF THAT FAILS");
+#else
+			msg.push_back("REBUILD IT WITH");
+			msg.push_back("DOCKER COMPOSE RUN --RM BUNDLE");
+#endif
+		} else {
+			msg.push_back("GAME DATA NOT FOUND");
+			msg.push_back("");
+#ifdef PLATFORM_VITA
+			msg.push_back("COPY GAME.PAK TO");
+			msg.push_back("UX0:DATA/FUNGER/");
+#else
+			msg.push_back("EXPECTED GAME.PAK IN");
+			msg.push_back("BUILD/ OR " + platform::game_dir() + "/");
+			msg.push_back("");
+			msg.push_back("BUILD IT WITH");
+			msg.push_back("DOCKER COMPOSE RUN --RM BUNDLE");
+#endif
+		}
+		msg.push_back("");
+		msg.push_back("PRESS ANY BUTTON TO EXIT");
+		// The message font is uppercase-only (see gfx::show_fatal_error).
+		for (std::string& line : msg) {
+			std::transform(line.begin(), line.end(), line.begin(),
+						   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+		}
+		gfx::show_fatal_error(renderer, msg);
+		renderer.shutdown();
+		platform::shutdown();
+		if (!headless) SDL_Quit();
+#ifdef PLATFORM_VITA
+		sceKernelExitProcess(1);
+#endif
 		return 1;
 	}
 	double t_ren = platform::now_ms();

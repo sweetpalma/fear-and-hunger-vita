@@ -76,6 +76,8 @@ flowchart TD
   - **Responsibility:** Single source of truth (`namespace mv_config`) for all runtime memory, cache, and threading budgets across Vita and desktop builds (heaps, Hermes GC pool, VRAM cache, Canvas2D CPU cap, ImageLoader threads/stack, and Audio mixer limits).
 - **[src/native/main.cpp](../src/native/main.cpp):**
   - **Responsibility:** Entry point, Vita stack/heap and isolated Hermes pool declarations (sized from [src/native/vita_config.h](../src/native/vita_config.h)), SDL2 window & input loop, deadline-based frame pacing (`MV.flags.frameCap` via `__native.setFrameCap`), and 60-frame `Heartbeat:` telemetry.
+- **[src/native/gfx/error_screen.cpp](../src/native/gfx/error_screen.cpp):**
+  - **Responsibility:** Pre-boot fatal error screen (`gfx::show_fatal_error`) - centred white text on black, held until the player presses any button. Used by [main.cpp](../src/native/main.cpp) when game package is corrupt.
 - **[src/native/platform/platform.cpp](../src/native/platform/platform.cpp):**
   - **Responsibility:** Cross-platform paths, Vita clock boost (`444 MHz`), debug logger, buffered streaming file writer (`open_write_stream` / `write_stream_chunk` / `close_write_stream`), and PAK single-file virtual archive loader (single-read TOC and zero-copy `read_file_text()` on Vita).
 - **[src/native/hermes/runtime.cpp](../src/native/hermes/runtime.cpp):**

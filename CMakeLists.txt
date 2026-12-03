@@ -86,6 +86,7 @@ add_executable(fear_and_hunger
 	src/native/gfx/canvas2d.cpp
 	src/native/gfx/image_loader.cpp
 	src/native/gfx/renderer.cpp
+	src/native/gfx/error_screen.cpp
 	src/native/mv/tilemap_renderer.cpp
 	src/native/mv/sprite_renderer.cpp
 	src/native/mv/interpreter.cpp

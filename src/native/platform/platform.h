@@ -20,6 +20,36 @@ struct FileSlice {
 
 std::string resolve_game_path(const std::string& rel_path);
 bool file_exists(const std::string& full_path);
+
+// True once a game.pak has been mounted by init(). Loose game files are still
+// usable without one, so this is not on its own a failure -- see
+// game_data_status().
+bool pak_mounted();
+
+enum class GameDataStatus {
+	Ok,       // Game data is reachable and its mandatory file reads back cleanly
+	Missing,  // Nothing installed: no game.pak on disk and no loose game data
+	Corrupt,  // Something is installed but unusable
+};
+
+// Whether the game's own data is usable, from game.pak or from loose files.
+//
+// Probes data/System.json: it is the one file both bundle.py and Scene_Boot
+// treat as mandatory, and unlike js/ (AOT-compiled into eboot.bin and
+// deliberately absent from the archive) its absence always means the player
+// has no game data. The probe reads it rather than just stat-ing it, so a
+// truncated archive or a bad MVZ4 block is caught here as Corrupt instead of
+// surfacing later as an unexplained black screen.
+//
+// Corrupt covers: a game.pak that exists but would not mount (bad MVPAK
+// header, truncated TOC), a pak that mounts but has no data/System.json, and
+// a System.json that cannot be read or does not look like JSON.
+GameDataStatus game_data_status();
+
+// Human-readable detail for the most recent game_data_status() call, e.g.
+// "GAME.PAK IS PRESENT BUT UNREADABLE". Uppercase and free of punctuation the
+// pre-boot error screen cannot render. Empty when the status is Ok.
+const std::string& game_data_detail();
 bool locate_file(const std::string& full_path, FileSlice& out);
 bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out);
 bool read_file_text(const std::string& full_path, std::string& out);

@@ -37,6 +37,10 @@ static std::string g_pak_path;
 static std::atomic<SceUID> g_pak_fd{-1};
 #endif
 static bool g_pak_mounted = false;
+// Set when a game.pak was found on disk but mount_pak() rejected it. Keeps
+// "no archive installed" distinguishable from "the archive is damaged", which
+// need different advice: copy the file vs. re-copy or re-bundle it.
+static bool g_pak_found_but_invalid = false;
 static FILE* g_log_file = nullptr;
 // Guards only the stdio read path (g_pak_file), which mutates a shared file
 // position. The Vita sceIoPread path is positional and needs no serialization.
@@ -266,24 +270,73 @@ void init(const std::string& game_dir_override, const std::string& pak_override)
 #endif
 	ensure_dir(g_save_dir);
 
-	// Auto-mount single-file game.pak if present (fast transfer & I/O on PS Vita)
-	if (!pak_override.empty()) {
-		mount_pak(pak_override);
-	} else {
+	// Auto-mount single-file game.pak if present (fast transfer & I/O on PS Vita).
+	// A candidate that exists on disk but fails to mount is recorded before
+	// moving on: the fallback to the next candidate is preserved (a damaged
+	// ux0: copy must still lose to a good app0: one), but if nothing mounts at
+	// all, the note is what keeps a damaged archive from being reported as a
+	// missing one.
 #ifdef PLATFORM_VITA
-		const char* candidates[] = {
-			"ux0:data/funger/game.pak",
-			"app0:game.pak"
-		};
-		for (const char* c : candidates) {
-			if (mount_pak(c)) break;
-		}
+	const std::vector<std::string> candidates =
+		!pak_override.empty() ? std::vector<std::string>{pak_override}
+							  : std::vector<std::string>{"ux0:data/funger/game.pak", "app0:game.pak"};
 #else
-		if (!mount_pak(g_game_dir + "/game.pak")) {
-			mount_pak("build/game.pak");
-		}
+	const std::vector<std::string> candidates =
+		!pak_override.empty() ? std::vector<std::string>{pak_override}
+							  : std::vector<std::string>{g_game_dir + "/game.pak", "build/game.pak"};
 #endif
+	for (const std::string& c : candidates) {
+		if (mount_pak(c)) break;
+		struct stat st {};
+		if (stat(c.c_str(), &st) == 0) {
+			g_pak_found_but_invalid = true;
+			log_error("game.pak at %s exists but could not be mounted", c.c_str());
+		}
 	}
+}
+
+bool pak_mounted() { return g_pak_mounted; }
+
+static std::string g_game_data_detail;
+
+const std::string& game_data_detail() { return g_game_data_detail; }
+
+GameDataStatus game_data_status() {
+	g_game_data_detail.clear();
+
+	const std::string system_json = resolve_game_path("data/System.json");
+
+	if (!file_exists(system_json)) {
+		// Nothing to read. Which message that warrants depends on whether an
+		// archive is installed at all.
+		if (g_pak_mounted) {
+			g_game_data_detail = "GAME.PAK IS MISSING DATA/SYSTEM.JSON";
+			return GameDataStatus::Corrupt;
+		}
+		if (g_pak_found_but_invalid) {
+			g_game_data_detail = "GAME.PAK IS PRESENT BUT UNREADABLE";
+			return GameDataStatus::Corrupt;
+		}
+		return GameDataStatus::Missing;
+	}
+
+	// Present, so read it. This covers a truncated archive, a payload whose
+	// offsets point past the end of the file, and a corrupt MVZ4 block, none
+	// of which a stat() can see.
+	std::string text;
+	if (!read_file_text(system_json, text)) {
+		g_game_data_detail = g_pak_mounted ? "CANNOT READ DATA/SYSTEM.JSON FROM GAME.PAK"
+										   : "CANNOT READ DATA/SYSTEM.JSON";
+		return GameDataStatus::Corrupt;
+	}
+
+	size_t first = text.find_first_not_of(" \t\r\n");
+	if (first == std::string::npos || text[first] != '{') {
+		g_game_data_detail = "DATA/SYSTEM.JSON IS NOT VALID GAME DATA";
+		return GameDataStatus::Corrupt;
+	}
+
+	return GameDataStatus::Ok;
 }
 
 const std::string& game_dir() { return g_game_dir; }
