@@ -12,10 +12,12 @@ Reads from `data/game/www` (read-only) and writes a clean, decrypted bundle to
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,6 +32,13 @@ except ImportError:
 SKIP_DIRS = {"__MACOSX", "js_copies", "save"}
 SKIP_EXTS = {".psd", ".xmp", ".node"}
 SKIP_NAMES = {".DS_Store", "Thumbs.db", "greenworks.js"}
+
+# Files kept in build/data/ (for tools/js_compile.py & desktop debugging) but omitted from game.pak
+# because JS (except js/plugins.js) is AOT-compiled into eboot.bin and video playback is stubbed.
+PAK_SKIP_TOP_DIRS = {"movies"}
+PAK_KEEP_JS_FILES = {"js/plugins.js"}
+PAK_SKIP_EXTS = {".txt"}
+PAK_SKIP_NAMES = {"index.html", "package.json", "gamefont.css", ".ogg_opt_v1"}
 
 # All runtime image folders pre-decoded to LZ4-compressed 16-bit/half-res MVT2 (.mvtex)
 # for ~30x faster Vita loading and 2x-8x lower RAM/VRAM!
@@ -242,16 +251,94 @@ def convert_hot_pngs_to_mvtex(dst_root: Path, force: bool = False) -> None:
     )
 
 
-def pack_directory(src_dir: Path, pak_path: Path) -> None:
-    """Pack all files under src_dir into a single MVPAK001 archive (zero CPU overhead on Vita)."""
+def optimize_ogg_audio(dst_root: Path, force: bool = False) -> None:
+    """Transcode OGG audio to 44.1 kHz Vorbis (~112 kbps BGM/BGS/ME, ~96 kbps SE) for Vita."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        print("  Skipping OGG audio optimization (install 'ffmpeg' to enable)")
+        return
+
+    audio_root = dst_root / "audio"
+    if not audio_root.is_dir():
+        return
+
+    stamp = audio_root / ".ogg_opt_v1"
+    if not force and stamp.exists():
+        print("  OGG audio already optimized (use --force to re-encode)")
+        return
+
+    oggs = sorted(audio_root.rglob("*.ogg"))
+    if not oggs:
+        return
+
+    # Group identical files by SHA-256 so duplicates (e.g. bgm/bgs/me copies) are only encoded once
+    by_hash = {}
+    for p in oggs:
+        h = hashlib.sha256(p.read_bytes()).digest()
+        rel = p.relative_to(audio_root).as_posix()
+        q = "2" if rel.startswith("se/") else "3"
+        by_hash.setdefault((h, q), []).append(p)
+
+    def _transcode_group(item):
+        (_h, q), paths = item
+        src = paths[0]
+        orig_bytes = src.read_bytes()
+        tmp = src.with_suffix(".ogg.tmp")
+        try:
+            res = subprocess.run(
+                [
+                    ffmpeg, "-y", "-v", "error",
+                    "-i", str(src),
+                    "-vn", "-map_metadata", "-1",
+                    "-ar", "44100",
+                    "-c:a", "libvorbis", "-q:a", q,
+                    "-f", "ogg",
+                    str(tmp),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            if res.returncode == 0 and tmp.is_file():
+                new_bytes = tmp.read_bytes()
+                if new_bytes.startswith(b"OggS") and len(new_bytes) < len(orig_bytes):
+                    for p in paths:
+                        p.write_bytes(new_bytes)
+                    return len(orig_bytes) * len(paths), len(new_bytes) * len(paths)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        return len(orig_bytes) * len(paths), len(orig_bytes) * len(paths)
+
+    orig_total = 0
+    opt_total = 0
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        for o_sz, n_sz in ex.map(_transcode_group, list(by_hash.items())):
+            orig_total += o_sz
+            opt_total += n_sz
+
+    stamp.write_text("v1\n", encoding="utf-8")
+    print(
+        f"  Optimized {len(oggs)} OGG files ({len(by_hash)} unique) -> 44.1 kHz Vorbis: "
+        f"{orig_total / (1024*1024):.1f} MB -> {opt_total / (1024*1024):.1f} MB"
+    )
+
+
+def pack_directory(src_dir: Path, pak_path: Path, compress_json: bool = True) -> None:
+    """Pack runtime files under src_dir into a deduplicated MVPAK001 archive (with MVZ4 LZ4 JSON)."""
     pak_path.parent.mkdir(parents=True, exist_ok=True)
     entries = []
     skipped_replaced_pngs = 0
+    skipped_unused = 0
     for root, dirs, files in os.walk(src_dir):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        rel_dir = Path(root).relative_to(src_dir)
+        if rel_dir == Path("."):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and d not in PAK_SKIP_TOP_DIRS)
+        else:
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         file_set = set(files)
         for name in sorted(files):
-            if name in SKIP_NAMES:
+            if name in SKIP_NAMES or name in PAK_SKIP_NAMES or Path(name).suffix.lower() in PAK_SKIP_EXTS:
+                skipped_unused += 1
                 continue
             # If a pre-decoded .mvtex exists alongside a .png, only pack the .mvtex into game.pak
             if name.lower().endswith(".png") and (name[:-4] + ".mvtex") in file_set:
@@ -259,17 +346,66 @@ def pack_directory(src_dir: Path, pak_path: Path) -> None:
                 continue
             full = Path(root) / name
             rel = full.relative_to(src_dir).as_posix()
+            if rel.startswith("js/") and rel not in PAK_KEEP_JS_FILES:
+                skipped_unused += 1
+                continue
             entries.append((rel, full))
+
+    # Pre-compress unique .json blobs in parallel (MVZ4 magic + u32 raw_size + LZ4-HC block)
+    use_lz4 = compress_json and HAS_MVTEX
+    json_cache = {}
+    json_raw_total = 0
+    json_comp_total = 0
+    if use_lz4:
+        unique_jsons = {}
+        for rel, full in entries:
+            if not rel.lower().endswith(".json"):
+                continue
+            raw = full.read_bytes()
+            h = hashlib.sha256(raw).digest()
+            if h not in unique_jsons:
+                unique_jsons[h] = raw
+
+        def _compress_json(item):
+            h, raw = item
+            if len(raw) < 32:
+                return h, raw, len(raw), len(raw)
+            comp = lz4_block.compress(raw, mode="high_compression", compression=9, store_size=False)
+            if 8 + len(comp) < len(raw):
+                payload = struct.pack("<4sI", b"MVZ4", len(raw)) + comp
+                return h, payload, len(raw), len(payload)
+            return h, raw, len(raw), len(raw)
+
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+            for h, payload, rsz, csz in ex.map(_compress_json, list(unique_jsons.items())):
+                json_cache[h] = payload
+                json_raw_total += rsz
+                json_comp_total += csz
+
+    written_blobs = {}
+    dedup_count = 0
+    dedup_bytes = 0
 
     with open(pak_path, "wb") as out:
         # Reserve 24-byte header: magic(8) + count(u32) + reserved(u32) + toc_offset(u64)
         out.write(b"\x00" * 24)
         toc = []
         for rel, full in entries:
-            data = full.read_bytes()
-            offset = out.tell()
-            out.write(data)
-            toc.append((rel.encode("utf-8"), offset, len(data)))
+            raw = full.read_bytes()
+            h = hashlib.sha256(raw).digest()
+            data = json_cache.get(h, raw) if use_lz4 and rel.lower().endswith(".json") else raw
+            blob_key = (h, data is not raw)
+            prev = written_blobs.get(blob_key)
+            if prev is not None:
+                offset, size = prev
+                dedup_count += 1
+                dedup_bytes += len(data)
+            else:
+                offset = out.tell()
+                out.write(data)
+                size = len(data)
+                written_blobs[blob_key] = (offset, size)
+            toc.append((rel.encode("utf-8"), offset, size))
 
         toc_offset = out.tell()
         for rel_b, offset, size in toc:
@@ -283,6 +419,13 @@ def pack_directory(src_dir: Path, pak_path: Path) -> None:
 
     pak_mb = pak_path.stat().st_size / (1024 * 1024)
     print(f"  Packed {len(entries)} files into single archive: {pak_path} ({pak_mb:.1f} MB)")
+    if dedup_count:
+        print(f"    Deduplicated {dedup_count} identical entries ({dedup_bytes / (1024*1024):.1f} MB saved)")
+    if use_lz4 and json_raw_total > 0:
+        print(
+            f"    LZ4-compressed unique JSON: "
+            f"{json_raw_total / (1024*1024):.1f} MB -> {json_comp_total / (1024*1024):.1f} MB"
+        )
 
 
 def main() -> int:
@@ -291,6 +434,8 @@ def main() -> int:
     parser.add_argument("--dst", default="build/data", help="Output directory")
     parser.add_argument("--pack", default="", help="Also pack into a single-file MVPAK archive (e.g. build/game.pak)")
     parser.add_argument("--no-mvtex", action="store_true", help="Skip pre-decoding hot PNGs to LZ4 .mvtex")
+    parser.add_argument("--no-ogg-opt", action="store_true", help="Skip transcoding OGG audio to 44.1 kHz Vorbis")
+    parser.add_argument("--no-json-lz4", action="store_true", help="Skip LZ4-compressing JSON entries in game.pak")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output files")
     args = parser.parse_args()
 
@@ -374,6 +519,8 @@ def main() -> int:
     split_large_databases(dst_root)
     if not args.no_mvtex:
         convert_hot_pngs_to_mvtex(dst_root, force=args.force)
+    if not args.no_ogg_opt:
+        optimize_ogg_audio(dst_root, force=args.force)
 
     print(
         f"Done!\n"
@@ -385,7 +532,7 @@ def main() -> int:
         f"  Output bundle size:                 {stats['total_out_bytes'] / (1024*1024):.1f} MB"
     )
     if args.pack:
-        pack_directory(dst_root, Path(args.pack).resolve())
+        pack_directory(dst_root, Path(args.pack).resolve(), compress_json=not args.no_json_lz4)
     return 0
 
 

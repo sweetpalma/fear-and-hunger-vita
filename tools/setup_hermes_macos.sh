@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Clone & build Static Hermes locally for native macOS development/playtesting.
-# Uses the same pinned commit and Vita/SHUnit patch as docker/hermes-vita.Dockerfile.
+# Uses the same pinned commit and Vita/SHUnit patch as build-vita.dockerfile.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"

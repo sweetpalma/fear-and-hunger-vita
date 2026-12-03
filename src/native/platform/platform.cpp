@@ -1,4 +1,5 @@
 #include "platform/platform.h"
+#include "platform/lz4_block.h"
 
 #include <atomic>
 #include <chrono>
@@ -343,6 +344,37 @@ bool locate_file(const std::string& full_path, FileSlice& out) {
 	return false;
 }
 
+static bool maybe_decompress_mvz4_bytes(std::vector<uint8_t>& buf) {
+	if (buf.size() < 8 || std::memcmp(buf.data(), "MVZ4", 4) != 0) return true;
+	uint32_t raw_size = 0;
+	std::memcpy(&raw_size, buf.data() + 4, 4);
+	// Sanity cap (64 MB) to guard against malformed headers
+	if (raw_size > 64u * 1024u * 1024u) return false;
+	std::vector<uint8_t> raw(raw_size);
+	if (raw_size > 0 && !lz4_decompress_block(buf.data() + 8, buf.size() - 8, raw.data(), raw_size)) {
+		return false;
+	}
+	buf.swap(raw);
+	return true;
+}
+
+static bool maybe_decompress_mvz4_text(std::string& buf) {
+	if (buf.size() < 8 || std::memcmp(buf.data(), "MVZ4", 4) != 0) return true;
+	uint32_t raw_size = 0;
+	std::memcpy(&raw_size, buf.data() + 4, 4);
+	if (raw_size > 64u * 1024u * 1024u) return false;
+	std::string raw(raw_size, '\0');
+	if (raw_size > 0 && !lz4_decompress_block(
+			reinterpret_cast<const uint8_t*>(buf.data()) + 8,
+			buf.size() - 8,
+			reinterpret_cast<uint8_t*>(&raw[0]),
+			raw_size)) {
+		return false;
+	}
+	buf.swap(raw);
+	return true;
+}
+
 bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
 	if (g_pak_mounted) {
 		std::string key = to_pak_key(full_path);
@@ -366,14 +398,24 @@ bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
 							out.clear();
 							return false;
 						}
+						if (!maybe_decompress_mvz4_bytes(out)) {
+							out.clear();
+							return false;
+						}
 						return true;
 					}
 #endif
 					// stdio fallback: fseeko/fread share one file position, so it stays serialized.
-					std::lock_guard<std::mutex> lock(g_pak_mu);
-					if (!g_pak_file ||
-						fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
-						std::fread(out.data(), 1, static_cast<size_t>(e.size), g_pak_file) != static_cast<size_t>(e.size)) {
+					{
+						std::lock_guard<std::mutex> lock(g_pak_mu);
+						if (!g_pak_file ||
+							fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
+							std::fread(out.data(), 1, static_cast<size_t>(e.size), g_pak_file) != static_cast<size_t>(e.size)) {
+							out.clear();
+							return false;
+						}
+					}
+					if (!maybe_decompress_mvz4_bytes(out)) {
 						out.clear();
 						return false;
 					}
@@ -442,13 +484,23 @@ bool read_file_text(const std::string& full_path, std::string& out) {
 							out.clear();
 							return false;
 						}
+						if (!maybe_decompress_mvz4_text(out)) {
+							out.clear();
+							return false;
+						}
 						return true;
 					}
 #endif
 					// stdio fallback: fseeko/fread share one file position, so it stays serialized.
-					std::lock_guard<std::mutex> lock(g_pak_mu);
-					if (!g_pak_file || fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
-						std::fread(&out[0], 1, static_cast<size_t>(e.size), g_pak_file) != static_cast<size_t>(e.size)) {
+					{
+						std::lock_guard<std::mutex> lock(g_pak_mu);
+						if (!g_pak_file || fseeko(g_pak_file, static_cast<off_t>(e.offset), SEEK_SET) != 0 ||
+							std::fread(&out[0], 1, static_cast<size_t>(e.size), g_pak_file) != static_cast<size_t>(e.size)) {
+							out.clear();
+							return false;
+						}
+					}
+					if (!maybe_decompress_mvz4_text(out)) {
 						out.clear();
 						return false;
 					}

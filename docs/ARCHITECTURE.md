@@ -129,7 +129,12 @@ Offset toc_offset (Table of Contents):
 ```
 
 - At startup, `platform::init()` reads the entire TOC in **one** `fread()` syscall and indexes it into an in-memory `std::unordered_map<std::string, PakEntry>`.
-- Every read (`eval_file`, `XMLHttpRequest`, `ImageLoader`, `stb_vorbis`, `stb_truetype`) resolves transparently against `game.pak` via a mutex-guarded `fseeko`/`fread`, falling back to loose files on disk (used for `save/`).
+- Every read (`eval_file`, `XMLHttpRequest`, `ImageLoader`, `stb_vorbis`, `stb_truetype`) resolves transparently against `game.pak` (via lock-free `sceIoPread` on Vita, or mutex-guarded `fseeko`/`fread` on desktop), falling back to loose files on disk (used for `save/`).
+- **Space & I/O optimizations in `tools/bundle.py`:**
+  - **Content deduplication:** Identical payloads share the same `(payload_offset, payload_size)` in the TOC.
+  - **LZ4 JSON (`MVZ4`):** `.json` payloads are compressed with LZ4-HC (`"MVZ4"` + `uint32_t raw_size` + raw LZ4 block) and transparently decompressed by `platform::read_file_text` / `read_file_bytes` via `src/native/platform/lz4_block.h`.
+  - **OGG optimization:** Audio is transcoded to 44.1 kHz Vorbis (`-q:a 3` BGM/BGS/ME, `-q:a 2` SE) via `ffmpeg`, reducing SD streaming bandwidth and skipping runtime resampling.
+  - **Unused runtime files omitted:** `js/` (AOT-compiled into `eboot.bin`; `__native.fileExists` falls back to `mv_find_aot_unit`), `movies/` (video playback stubbed), and `.txt`/HTML metadata are kept in `build/data/` for builds/debugging but excluded from `game.pak`.
 
 ### Pre-Decoded LZ4 Textures (`MVT2` & `MVTX` / `.mvtex`)
 

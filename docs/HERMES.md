@@ -8,7 +8,7 @@
 
 ## 2. Vita Patches
 
-All portability patches are version-controlled in [src/native/hermes/vita_compat/](../src/native/hermes/vita_compat/) and applied automatically during [Docker Build](../docker/hermes-vita.Dockerfile):
+All portability patches are version-controlled in [src/native/hermes/vita_compat/](../src/native/hermes/vita_compat/) and applied automatically during [Docker Build](../build-vita.dockerfile):
 
 - **`lib/Support/OSCompatVita.cpp`:**
   - **Change:** New file (modeled on `OSCompatEmscripten.cpp`)
@@ -53,7 +53,7 @@ All portability patches are version-controlled in [src/native/hermes/vita_compat
 
 ## 4. Build & VM Tuning
 
-Verified against the VitaSDK toolchain in [docker/hermes-vita.Dockerfile](../docker/hermes-vita.Dockerfile) rather than assumed:
+Verified against the VitaSDK toolchain in [build-vita.dockerfile](../build-vita.dockerfile) rather than assumed:
 
 - **CPU flags need nothing added.** `arm-vita-eabi-gcc` 15.2 is configured `--with-arch=armv7-a --with-tune=cortex-a9 --with-fpu=neon --with-float=hard`, and reports defaults of `-march=armv7-a+simd -mtune=cortex-a9 -mfpu=neon -mfloat-abi=hard`. Passing `-mcpu=cortex-a9` or `-mfpu=neon` explicitly changes nothing.
 - **`-mthumb` is the default**, which is the one CPU choice actually open. Thumb-2 is ~30% denser (the Cortex-A9 has a 32 KB I-cache) and usually within a few percent of ARM mode, so it stays the default; `cmake -DMV_ARM_MODE=ON` switches to `-marm` for an on-device A/B.

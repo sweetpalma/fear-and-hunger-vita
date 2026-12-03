@@ -2,14 +2,14 @@ services:
   bundle:
     build:
       context: .
-      dockerfile: docker/bundle.Dockerfile
+      dockerfile: build-bundle.dockerfile
     volumes:
       - ./data:/work/data:ro
       - ./build:/work/build
   vita:
     build:
       context: .
-      dockerfile: docker/hermes-vita.Dockerfile
+      dockerfile: build-vita.dockerfile
     working_dir: /work
     volumes:
       - .:/work

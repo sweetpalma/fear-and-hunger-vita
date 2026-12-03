@@ -4,6 +4,12 @@
 
 #include <jsi/instrumentation.h>
 
+extern "C" {
+struct SHUnit;
+typedef SHUnit* (*MvAotCreator)(void);
+MvAotCreator mv_find_aot_unit(const char* rel_path);
+}
+
 namespace mv_jsi {
 
 void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self) {
@@ -128,7 +134,9 @@ void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self)
 
 	bind_fn(rt, native, "fileExists", 1, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
 		if (count < 1) return jsi::Value(false);
-		std::string path = platform::resolve_game_path(to_str(rt, args[0]));
+		std::string raw = to_str(rt, args[0]);
+		if (mv_find_aot_unit(raw.c_str()) != nullptr) return jsi::Value(true);
+		std::string path = platform::resolve_game_path(raw);
 		return jsi::Value(platform::file_exists(path));
 	});
 
