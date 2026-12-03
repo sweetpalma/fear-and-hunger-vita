@@ -1,0 +1,218 @@
+Fear & Hunger Vita
+Licensing addendum
+
+Copyright (C) 2026 Paul Marlow (Sweet Palma)
+
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. The full text of that license is in the file LICENSE.
+
+This file accompanies it in two parts:
+
+  PART 1  Additional permission under GNU GPL version 3 section 7, allowing
+          the port to be combined with the RPG Maker MV runtime, its plugins,
+          and the game's assets.
+  PART 2  Third-party components, their upstream licenses, and attribution.
+
+
+===============================================================================
+PART 1 -- ADDITIONAL PERMISSION UNDER GNU GPL VERSION 3 SECTION 7
+===============================================================================
+
+As a special exception, the copyright holder of this program grants you
+additional permission, under section 7 of the GNU General Public License
+version 3, to link or combine this program, or any covered work, with the
+following works, and to convey the resulting work:
+
+  (a) the RPG Maker MV runtime scripts and libraries distributed with a
+      licensed copy of a game created using RPG Maker MV -- including,
+      without limitation, "rpg_core.js", "rpg_managers.js", "rpg_objects.js",
+      "rpg_scenes.js", "rpg_sprites.js", "rpg_windows.js", "main.js", and the
+      contents of "js/libs/";
+
+  (b) RPG Maker MV plugin scripts distributed with such a copy, whether
+      authored by the game's developer or by third parties -- the contents of
+      "js/plugins/";
+
+  (c) the data files, images, audio, fonts, video, and other assets
+      distributed with such a copy; and
+
+  (d) any work mechanically derived from (a), (b), or (c), including
+      ahead-of-time compiled, transpiled, bytecode, re-encoded, repacked, or
+      otherwise translated forms produced by the build tooling in this
+      repository -- for example the C sources emitted by Static Hermes via
+      "tools/js_compile.py", the rewrites applied by "tools/js_patch.py", and
+      the "MVPAK001", "MVT2", "MVTX", and "MVZ4" archives produced by
+      "tools/bundle.py".
+
+You may convey a work formed by combining this program with the works
+described above under the terms of the GNU General Public License version 3
+together with this additional permission, provided that you comply with the
+GNU General Public License version 3 in all other respects for those portions
+of the work to which it applies.
+
+This additional permission applies only to the works in this repository that
+are copyrighted by the copyright holder named above. It does not apply to the
+third-party components recorded in PART 2 below, which are governed by their
+own licenses.
+
+If you modify this program, you may extend this additional permission to your
+modified version, but you are not obliged to do so. If you do not wish to do
+so, delete this statement from your version.
+
+
+THIS IS NOT A LICENSE TO THE WORKS DESCRIBED ABOVE
+--------------------------------------------------
+
+This additional permission only removes a restriction that the GNU General
+Public License would otherwise impose on the copyright holder's own code. It
+grants no rights whatsoever in the RPG Maker MV runtime, in any RPG Maker MV
+plugin, or in any game asset, data file, or script -- none of which are owned
+by the copyright holder of this program.
+
+Those works remain the property of their respective owners, including Gotcha
+Gotcha Games / Kadokawa Corporation (RPG Maker MV and its runtime), the
+individual plugin authors, and Miro Haverinen and Happy Paintings (Fear &
+Hunger). Obtaining permission to copy, convey, or redistribute any of those
+works is your own responsibility and is not addressed by this file.
+
+This repository contains none of those works. Building a playable result
+requires a legally purchased copy of Fear & Hunger v1.4.1, supplied by you.
+
+
+===============================================================================
+PART 2 -- THIRD-PARTY COMPONENTS, UPSTREAM LICENSES AND ATTRIBUTION
+===============================================================================
+
+The port's own code is licensed as described in LICENSE and in PART 1 above.
+The components below are NOT covered by those terms; each is used under its
+own license. All of them are compatible with the GNU General Public License
+v3.0.
+
+
+Static Hermes (Hermes JavaScript engine)
+----------------------------------------
+Copyright (c) Meta Platforms, Inc. and affiliates.
+License: MIT
+Upstream: https://github.com/facebook/hermes
+
+Used as the ahead-of-time JavaScript compiler ("shermes") and as the embedded
+VM. Built from source into the project's Docker image; see
+"build-vita.dockerfile" and "tools/setup_hermes_macos.sh".
+
+Local modifications, required for the PS Vita target:
+  - src/native/hermes/vita_compat/OSCompatVita.cpp
+    A PS Vita implementation of Hermes' OSCompat platform layer, derived from
+    the upstream Hermes sources. Retains Meta's MIT copyright notice. Note
+    that the notice refers to "the LICENSE file in the root directory of this
+    source tree", meaning the Hermes source tree; the applicable license is
+    the MIT license reproduced below, not the GPLv3 in this repository's
+    LICENSE file.
+  - src/native/hermes/vita_compat/hermes-vita.patch
+    Patch applied to the upstream Hermes tree at build time.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+stb single-header libraries
+---------------------------
+Copyright (c) 2017 Sean Barrett
+License: dual-licensed, MIT or Public Domain (Unlicense), at your option
+Upstream: https://github.com/nothings/stb
+
+Vendored unmodified under src/native/vendor/stb/:
+  - stb_image.h     (PNG decoding)
+  - stb_truetype.h  (font rasterisation)
+  - stb_vorbis.c    (Ogg Vorbis decoding)
+
+Full license text is reproduced at the end of each file.
+
+
+SDL2
+----
+Copyright (c) 1997-2024 Sam Lantinga and contributors
+License: zlib
+Upstream: https://www.libsdl.org/
+
+Linked, unmodified. Provided by the VitaSDK Docker image for the Vita target
+and by Homebrew for the macOS target.
+
+
+vitaGL
+------
+Copyright (c) Rinnegatamante and contributors
+License: MIT
+Upstream: https://github.com/Rinnegatamante/vitaGL
+
+Linked, unmodified, on the PS Vita target only.
+
+
+VitaSDK
+-------
+License: various (see upstream); the toolchain and headers are community
+licensed, and newlib is under BSD-style licenses
+Upstream: https://vitasdk.org/
+
+Used as the PS Vita cross-compilation toolchain.
+
+
+libpng and zlib
+---------------
+libpng: Copyright (c) 1995-2024 The PNG Reference Library Authors and others
+        License: PNG Reference Library License v2 (permissive)
+zlib:   Copyright (c) 1995-2024 Jean-loup Gailly and Mark Adler
+        License: zlib
+
+Linked, unmodified.
+
+
+Boost.Context
+-------------
+License: Boost Software License 1.0
+Upstream: https://www.boost.org/
+
+Linked on targets where Hermes requires it (see CMakeLists.txt).
+
+
+Build-time Python tooling
+-------------------------
+Pillow (MIT-CMU), NumPy (BSD-3-Clause), python-lz4 (BSD-3-Clause), and ffmpeg
+(LGPL/GPL) are used only inside the asset bundling Docker image
+("build-bundle.dockerfile"). None of them are linked into or distributed with
+the resulting binary.
+
+
+Note on the LZ4 decompressor
+----------------------------
+src/native/platform/lz4_block.h is an original, from-scratch implementation of
+the publicly documented LZ4 raw block format, written for this project. It
+contains no code from the reference LZ4 library and is covered by LICENSE, not
+by this part.
+
+
+Note on Live Area assets
+------------------------
+src/livearea/ (icon0.png, bg.png, startup.png, template.xml) must contain only
+original artwork created for this port. No artwork from Fear & Hunger or from
+RPG Maker MV may be included there, since these files are embedded directly
+into the distributed .vpk.
