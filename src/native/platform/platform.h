@@ -28,6 +28,7 @@ bool write_file_text(const std::string& full_path, const std::string& text);
 int open_write_stream(const std::string& full_path);
 bool write_stream_chunk(int handle, const char* data, size_t len);
 bool close_write_stream(int handle);
+bool rename_file(const std::string& from_path, const std::string& to_path);
 bool delete_file(const std::string& full_path);
 void ensure_dir(const std::string& dir_path);
 

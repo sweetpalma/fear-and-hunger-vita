@@ -33,7 +33,7 @@ Within a phase, patches run in registration order, which is manifest order. Each
    - **Key Native Bridges (`__native.*`):** `audioLoad`, `audioPlay`, `audioStop`, `audioPos`, `audioUpdate`
  - **[mv/data_save.js](../src/shim/mv/data_save.js):**
    - **Role:** Lazy database and map-script loaders, `$dataMap` LRU, plain-JSON chunked streaming saves, and the fast `JsonEx` encoder/decoder.
-   - **Key Native Bridges (`__native.*`):** `readText`, `fileExists`, `saveDir`, `gameDir`, `writeOpen`, `writeChunk`, `writeClose`
+   - **Key Native Bridges (`__native.*`):** `readText`, `fileExists`, `saveDir`, `gameDir`, `saveJsonEx`, `renameFile`, `writeOpen`, `writeChunk`, `writeClose`
  - **[mv/memory.js](../src/shim/mv/memory.js):**
    - **Role:** Deterministic scene teardown (delegating cache trim + GC to `MV.gc`), `ImageCache.limit`, `Bitmap` zero-duplication overrides, GPU-scaled `Window._refreshBack`.
    - **Key Native Bridges (`__native.*`):** `canvasDestroy`, `canvasAdjustTone`, `canvasRotateHue`
@@ -108,7 +108,9 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
  - **`DataManager.loadDataFile`:** Intercepts `Troops.json` (served via ES6 `Proxy` from `data/troops/<id>.json`, LRU cap 8) and `CommonEvents.json` (lazy `.list` getters from `data/common_events/<id>.json`, `2 MB` byte-budgeted LRU).
  - **`DataManager.loadMapData`:** Caches the last 4 parsed `$dataMap` objects and attaches lazy `.list` getters for split `data/map_scripts/<MapXXX>/<eventId>.json` event command lists (`1.5 MB` byte-budgeted LRU).
  - **`DataManager.loadGlobalInfo` & `StorageManager`:** Caches `global.rpgsave` in memory and writes plain UTF-8 JSON saves (instead of `LZString.compressToBase64()`, which exhausts Hermes's HiddenClass/SymbolID table), while transparently decompressing legacy LZString saves on read.
- - **Chunked Streaming Saves (`DataManager.saveGameWithoutRescue` / `JsonEx.stringifyToFile`):** On Vita, saves exceeding ~1.03 MB cause Hermes's `JSONStringifyer` `SmallVector<char16_t>` to double from 2.06 MB to 4.12 MB via `realloc()`, aborting with `LLVM ERROR: out of memory` when `Newlib heap` is fragmented and `ScePhyMemPartGame` has <4 MB free. `JsonEx.stringifyToFile` encodes via `JsonEx._encode`, walks the graph recursively, and flushes 32 KB chunks directly to disk through `__native.writeOpen` / `writeChunk` / `writeClose` (calling `JSON.stringify` only on individual keys/strings), always closing the handle and restoring circular refs/metadata in `finally` so `DataManager.saveGame`'s backup-rescue path stays intact.
+ - **Native Single-Pass Atomic Saves & Loads (`DataManager.saveGameWithoutRescue` / `DataManager.loadGameWithoutRescue`):**
+   - Save: `__native.saveJsonEx(object, filePath)` in C++ (`src/native/hermes/bindings_json.cpp`) serializes the JSI object graph in a single pass (using a Hermes `Map` for `@r` circular refs without mutating objects) into a 64 KB `sceIoWrite` buffer (`<file>.tmp` → atomic `rename_file`), avoiding both `JSON.stringify`'s 4 MB `SmallVector` realloc OOM and the 3-pass JS traversal. `StorageManager.backup`/`restoreBackup` use `__native.renameFile` (<1 ms) instead of reading and rewriting the whole save file.
+   - Load: `__native.loadJsonEx(filePath)` reads the plain UTF-8 save file via a single `sceIoRead` and parses JSON directly into JSI objects with cached `PropNameID`s, cached `global[cname].prototype` lookups (`Object.create(proto)`), and O(1) `@r` circular-ref resolution (automatically returning `undefined` to fall back to the JS LZString path for legacy saves).
  - **Fast `JsonEx`:** Replaces `_encode` / `_decode` / `_cleanMetadata` with allocation-light versions (100% compatible with the MV `.rpgsave` format) that avoid `RegExp`, `Object.keys().forEach()`, and primitive recursion across 3,500+ switches and variables.
 
 ### [memory.js](../src/shim/mv/memory.js)

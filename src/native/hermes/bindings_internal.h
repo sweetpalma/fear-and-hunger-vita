@@ -73,6 +73,7 @@ inline void bind_fn(jsi::Runtime& rt,
 }
 
 void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self);
+void install_json_bindings(jsi::Runtime& rt, jsi::Object& native);
 void install_canvas_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self);
 void install_render_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self);
 void install_audio_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self);

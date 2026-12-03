@@ -203,17 +203,6 @@
 				_vitaGlobalInfoCache = info;
 				return _origSaveGlobalInfo.call(this, info);
 			};
-			if (DataManager.loadGameWithoutRescue) {
-				var _origLoadGameWithoutRescue = DataManager.loadGameWithoutRescue;
-				DataManager.loadGameWithoutRescue = function(savefileId) {
-					if (this.isThisGameFile(savefileId)) {
-						// Drop old $game* graphs, clear session caches, and collect before JsonEx.parse.
-						this.createGameObjects();
-						MV.gc.onSaveLoad();
-					}
-					return _origLoadGameWithoutRescue.call(this, savefileId);
-				};
-			}
 			if (typeof StorageManager !== 'undefined') {
 				// Save directly into __native.saveDir() instead of www/save/,
 				// with transparent read fallback to www/save/ so existing saves remain accessible.
@@ -247,9 +236,13 @@
 				};
 				StorageManager.backup = function(savefileId) {
 					if (!this.isLocalMode()) return;
-					var fs = require('fs');
 					var srcPath = this.localFilePath(savefileId);
-					if (!fs.existsSync(srcPath)) return;
+					if (!__native.fileExists(srcPath)) return;
+					if (typeof __native.renameFile === 'function') {
+						__native.renameFile(srcPath, srcPath + '.bak');
+						return;
+					}
+					var fs = require('fs');
 					var raw = fs.readFileSync(srcPath, { encoding: 'utf8' });
 					if (raw) {
 						var dirPath = this.localFileDirectoryPath();
@@ -259,9 +252,13 @@
 				};
 				StorageManager.restoreBackup = function(savefileId) {
 					if (!this.isLocalMode() || !this.backupExists(savefileId)) return;
-					var fs = require('fs');
 					var filePath = this.localFilePath(savefileId);
 					var bakPath = filePath + '.bak';
+					if (typeof __native.renameFile === 'function') {
+						__native.renameFile(bakPath, filePath);
+						return;
+					}
+					var fs = require('fs');
 					var raw = fs.readFileSync(bakPath, { encoding: 'utf8' });
 					if (raw) fs.writeFileSync(filePath, raw);
 					fs.unlinkSync(bakPath);
@@ -310,6 +307,14 @@
 					var _CHUNK_BYTES = 32768;
 
 					global.JsonEx.stringifyToFile = function(object, filePath) {
+						// Fast single-pass native C++ JsonEx serializer (zero object mutation,
+						// 64 KB direct sceIoWrite buffer, atomic .tmp -> rename commit).
+						if (typeof __native.saveJsonEx === 'function') {
+							if (!__native.saveJsonEx(object, filePath)) {
+								throw new Error('Failed to save file: ' + filePath);
+							}
+							return;
+						}
 						var circular = [];
 						global.JsonEx._id = 1;
 						var fd = -1;
@@ -432,6 +437,39 @@
 							global.OrangeAutoSave.Param.currentSaveSlot = savefileId;
 						}
 						return true;
+					};
+				}
+				if (DataManager.loadGameWithoutRescue) {
+					var _origLoadGameWithoutRescue = DataManager.loadGameWithoutRescue;
+					DataManager.loadGameWithoutRescue = function(savefileId) {
+						if (!this.isThisGameFile(savefileId)) {
+							return false;
+						}
+						// Drop old $game* graphs, clear session caches, and collect before parsing.
+						this.createGameObjects();
+						MV.gc.onSaveLoad();
+						if (StorageManager.isLocalMode() && typeof __native.loadJsonEx === 'function') {
+							var name = _saveFileName(savefileId);
+							var filePath = _saveDirSlash + name;
+							if (!__native.fileExists(filePath) && _legacySaveDirSlash !== _saveDirSlash) {
+								var legacyPath = _legacySaveDirSlash + name;
+								if (__native.fileExists(legacyPath)) {
+									filePath = legacyPath;
+								}
+							}
+							var contents = __native.loadJsonEx(filePath);
+							if (contents !== undefined && contents !== null) {
+								this.extractSaveContents(contents);
+								this._lastAccessedId = savefileId;
+								if (typeof global.OrangeAutoSave !== 'undefined' &&
+									global.OrangeAutoSave.Param &&
+									global.OrangeAutoSave.Param.autoSaveSlot) {
+									global.OrangeAutoSave.Param.currentSaveSlot = savefileId;
+								}
+								return true;
+							}
+						}
+						return _origLoadGameWithoutRescue.call(this, savefileId);
 					};
 				}
 			}

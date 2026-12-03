@@ -92,6 +92,7 @@ add_executable(fear_and_hunger
 	src/native/audio/audio.cpp
 	src/native/hermes/runtime.cpp
 	src/native/hermes/bindings_fs.cpp
+	src/native/hermes/bindings_json.cpp
 	src/native/hermes/bindings_canvas.cpp
 	src/native/hermes/bindings_render.cpp
 	src/native/hermes/bindings_audio.cpp
@@ -119,7 +120,8 @@ if(VITA)
 
 	target_compile_definitions(fear_and_hunger PRIVATE PLATFORM_VITA=1 USE_LIBPNG=1)
 	target_compile_options(fear_and_hunger PRIVATE ${MV_OPT_NATIVE} -ffunction-sections -fdata-sections)
-	target_link_options(fear_and_hunger PRIVATE -Wl,--gc-sections -Wl,--wrap=memalign -Wl,--wrap=free -Wl,--wrap=invoke_splashscreen)
+	# Reserve 64 KB SCE metadata headroom between segment 0 and segment 1 (VitaSDK built-in linker symbol)
+	target_link_options(fear_and_hunger PRIVATE -Wl,--gc-sections -Wl,--defsym=__sce_headroom=0x10000 -Wl,--wrap=memalign -Wl,--wrap=free -Wl,--wrap=invoke_splashscreen)
 	find_package(SDL2 REQUIRED)
 	target_include_directories(fear_and_hunger PRIVATE ${SDL2_INCLUDE_DIRS})
 	target_link_libraries(fear_and_hunger PRIVATE

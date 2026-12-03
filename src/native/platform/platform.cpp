@@ -382,6 +382,34 @@ bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
 			}
 		}
 	}
+#ifdef PLATFORM_VITA
+	// Direct sceIoOpen/sceIoRead bypasses newlib's 1 KB ifstream buffer (turns ~1,500
+	// syscalls on a 1.5 MB .rpgsave load into a single contiguous read).
+	SceUID fd = sceIoOpen(full_path.c_str(), SCE_O_RDONLY, 0);
+	if (fd < 0) return false;
+	SceOff end_off = sceIoLseek(fd, 0, SCE_SEEK_END);
+	if (end_off < 0) {
+		sceIoClose(fd);
+		return false;
+	}
+	size_t sz = static_cast<size_t>(end_off);
+	out.resize(sz);
+	if (sz > 0) {
+		sceIoLseek(fd, 0, SCE_SEEK_SET);
+		size_t done = 0;
+		while (done < sz) {
+			int got = sceIoRead(fd, out.data() + done, static_cast<SceSize>(sz - done));
+			if (got <= 0) {
+				sceIoClose(fd);
+				out.clear();
+				return false;
+			}
+			done += static_cast<size_t>(got);
+		}
+	}
+	sceIoClose(fd);
+	return true;
+#else
 	std::ifstream f(full_path, std::ios::binary | std::ios::ate);
 	if (!f) return false;
 	std::streamsize size = f.tellg();
@@ -393,6 +421,7 @@ bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
 		return false;
 	}
 	return true;
+#endif
 }
 
 bool read_file_text(const std::string& full_path, std::string& out) {
@@ -439,10 +468,25 @@ bool write_file_bytes(const std::string& full_path, const uint8_t* data, size_t 
 	if (slash != std::string::npos) {
 		ensure_dir(full_path.substr(0, slash));
 	}
+#ifdef PLATFORM_VITA
+	SceUID fd = sceIoOpen(full_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+	if (fd < 0) return false;
+	size_t done = 0;
+	while (done < len) {
+		int written = sceIoWrite(fd, data + done, static_cast<SceSize>(len - done));
+		if (written <= 0) {
+			sceIoClose(fd);
+			return false;
+		}
+		done += static_cast<size_t>(written);
+	}
+	return sceIoClose(fd) >= 0;
+#else
 	std::ofstream f(full_path, std::ios::binary | std::ios::trunc);
 	if (!f) return false;
 	if (len > 0) f.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(len));
 	return f.good();
+#endif
 }
 
 bool write_file_text(const std::string& full_path, const std::string& text) {
@@ -451,7 +495,11 @@ bool write_file_text(const std::string& full_path, const std::string& text) {
 
 namespace {
 std::mutex g_write_streams_mu;
+#ifdef PLATFORM_VITA
+std::unordered_map<int, SceUID> g_write_streams;
+#else
 std::unordered_map<int, FILE*> g_write_streams;
+#endif
 int g_next_write_stream_id = 1;
 } // namespace
 
@@ -460,15 +508,41 @@ int open_write_stream(const std::string& full_path) {
 	if (slash != std::string::npos) {
 		ensure_dir(full_path.substr(0, slash));
 	}
+#ifdef PLATFORM_VITA
+	SceUID fd = sceIoOpen(full_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+	if (fd < 0) return -1;
+	std::lock_guard<std::mutex> lock(g_write_streams_mu);
+	int id = g_next_write_stream_id++;
+	g_write_streams[id] = fd;
+	return id;
+#else
 	FILE* f = std::fopen(full_path.c_str(), "wb");
 	if (!f) return -1;
+	std::setvbuf(f, nullptr, _IOFBF, 65536);
 	std::lock_guard<std::mutex> lock(g_write_streams_mu);
 	int id = g_next_write_stream_id++;
 	g_write_streams[id] = f;
 	return id;
+#endif
 }
 
 bool write_stream_chunk(int handle, const char* data, size_t len) {
+#ifdef PLATFORM_VITA
+	SceUID fd = -1;
+	{
+		std::lock_guard<std::mutex> lock(g_write_streams_mu);
+		auto it = g_write_streams.find(handle);
+		if (it == g_write_streams.end()) return false;
+		fd = it->second;
+	}
+	size_t done = 0;
+	while (done < len) {
+		int written = sceIoWrite(fd, data + done, static_cast<SceSize>(len - done));
+		if (written <= 0) return false;
+		done += static_cast<size_t>(written);
+	}
+	return true;
+#else
 	FILE* f = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(g_write_streams_mu);
@@ -478,9 +552,21 @@ bool write_stream_chunk(int handle, const char* data, size_t len) {
 	}
 	if (len == 0) return true;
 	return std::fwrite(data, 1, len, f) == len;
+#endif
 }
 
 bool close_write_stream(int handle) {
+#ifdef PLATFORM_VITA
+	SceUID fd = -1;
+	{
+		std::lock_guard<std::mutex> lock(g_write_streams_mu);
+		auto it = g_write_streams.find(handle);
+		if (it == g_write_streams.end()) return false;
+		fd = it->second;
+		g_write_streams.erase(it);
+	}
+	return sceIoClose(fd) >= 0;
+#else
 	FILE* f = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(g_write_streams_mu);
@@ -492,10 +578,30 @@ bool close_write_stream(int handle) {
 	bool ok = (std::fflush(f) == 0) && (std::ferror(f) == 0);
 	if (std::fclose(f) != 0) ok = false;
 	return ok;
+#endif
+}
+
+bool rename_file(const std::string& from_path, const std::string& to_path) {
+	size_t slash = to_path.find_last_of('/');
+	if (slash != std::string::npos) {
+		ensure_dir(to_path.substr(0, slash));
+	}
+#ifdef PLATFORM_VITA
+	if (sceIoRename(from_path.c_str(), to_path.c_str()) >= 0) return true;
+	// Vita sceIoRename fails if destination already exists; remove and retry.
+	sceIoRemove(to_path.c_str());
+	return sceIoRename(from_path.c_str(), to_path.c_str()) >= 0;
+#else
+	return std::rename(from_path.c_str(), to_path.c_str()) == 0;
+#endif
 }
 
 bool delete_file(const std::string& full_path) {
+#ifdef PLATFORM_VITA
+	return sceIoRemove(full_path.c_str()) >= 0;
+#else
 	return std::remove(full_path.c_str()) == 0;
+#endif
 }
 
 double now_ms() {

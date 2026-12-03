@@ -119,6 +119,13 @@ void install_fs_bindings(jsi::Runtime& rt, jsi::Object& native, JsRuntime* self)
 		return jsi::Value(platform::close_write_stream(handle));
 	});
 
+	bind_fn(rt, native, "renameFile", 2, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
+		if (count < 2) return jsi::Value(false);
+		std::string from = platform::resolve_game_path(to_str(rt, args[0]));
+		std::string to = platform::resolve_game_path(to_str(rt, args[1]));
+		return jsi::Value(platform::rename_file(from, to));
+	});
+
 	bind_fn(rt, native, "fileExists", 1, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) -> jsi::Value {
 		if (count < 1) return jsi::Value(false);
 		std::string path = platform::resolve_game_path(to_str(rt, args[0]));

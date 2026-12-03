@@ -71,6 +71,7 @@ void JsRuntime::install_native_bindings() {
 	jsi::Object native(rt);
 
 	mv_jsi::install_fs_bindings(rt, native, this);
+	mv_jsi::install_json_bindings(rt, native);
 	mv_jsi::install_canvas_bindings(rt, native, this);
 	mv_jsi::install_render_bindings(rt, native, this);
 	mv_jsi::install_audio_bindings(rt, native, this);
