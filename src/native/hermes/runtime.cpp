@@ -1,12 +1,15 @@
 #include "hermes/runtime.h"
 #include "hermes/bindings_internal.h"
+#include "gfx/pixel_pool.h"
 #include "platform/platform.h"
 #include "vita_config.h"
 
+#include <atomic>
 #include <hermes/hermes.h>
 #include <hermes/Public/GCConfig.h>
 #include <hermes/Public/RuntimeConfig.h>
 #include <jsi/jsi.h>
+#include <pthread.h>
 
 extern "C" {
 struct SHUnit;
@@ -15,6 +18,21 @@ MvAotCreator mv_find_aot_unit(const char* rel_path);
 }
 
 namespace jsi = facebook::jsi;
+
+namespace {
+std::atomic<JsRuntime*> g_oom_runtime{nullptr};
+pthread_t g_oom_main_tid{};
+
+void on_pixel_pool_oom() {
+	JsRuntime* rt = g_oom_runtime.load(std::memory_order_acquire);
+	if (!rt || !pthread_equal(pthread_self(), g_oom_main_tid)) return;
+	size_t freed = rt->unload_file_backed_cpu_pixels();
+	if (freed > 0) {
+		platform::log_info("CanvasPool OOM reclaim: freed %.1f MB of file-backed CPU pixels",
+						   static_cast<double>(freed) / (1024.0 * 1024.0));
+	}
+}
+} // namespace
 
 JsRuntime::JsRuntime(Renderer& renderer, AudioEngine& audio)
 	: renderer_(renderer), audio_(audio) {}
@@ -49,6 +67,9 @@ bool JsRuntime::init() {
 	}
 
 	platform::log_info("Static Hermes runtime initialized");
+	g_oom_main_tid = pthread_self();
+	g_oom_runtime.store(this, std::memory_order_release);
+	pixel_pool::set_oom_reclaim_cb(&on_pixel_pool_oom);
 	image_loader_.start(mv_config::kImageLoaderThreads);
 	install_native_bindings();
 	return true;
@@ -56,6 +77,8 @@ bool JsRuntime::init() {
 
 void JsRuntime::shutdown() {
 	shutting_down_ = true;
+	pixel_pool::set_oom_reclaim_cb(nullptr);
+	g_oom_runtime.store(nullptr, std::memory_order_release);
 	image_loader_.shutdown();
 	interpreter_.shutdown_jsi();
 	if (rt_) {

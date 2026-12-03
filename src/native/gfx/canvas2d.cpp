@@ -312,7 +312,7 @@ void Canvas2D::ensure_rgba8888() {
 		ensure_pixels_loaded();
 	}
 	source_path_.clear(); // Becoming mutable
-	std::vector<uint8_t> rgba(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
+	pixel_pool::PixelBuffer rgba(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
 	if (!pixels_.empty() && phys_width_ > 0 && phys_height_ > 0) {
 		for (int y = 0; y < height_; ++y) {
 			int py = half_res_ ? std::min(phys_height_ - 1, y >> 1) : y;
@@ -349,7 +349,7 @@ void png_read_mem(png_structp png_ptr, png_bytep out, png_size_t len) {
 	r->pos += len;
 }
 
-bool decode_png_libpng(const uint8_t* data, size_t size, int& out_w, int& out_h, std::vector<uint8_t>& out_rgba) {
+bool decode_png_libpng(const uint8_t* data, size_t size, int& out_w, int& out_h, pixel_pool::PixelBuffer& out_rgba) {
 	if (size < 8 || png_sig_cmp(data, 0, 8) != 0) return false;
 
 	png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
@@ -402,7 +402,7 @@ bool decode_png_libpng(const uint8_t* data, size_t size, int& out_w, int& out_h,
 
 namespace {
 
-bool decode_mvtex(const uint8_t* data, size_t size, int& out_w, int& out_h, std::vector<uint8_t>& out_rgba) {
+bool decode_mvtex(const uint8_t* data, size_t size, int& out_w, int& out_h, pixel_pool::PixelBuffer& out_rgba) {
 	if (size < 16 || std::memcmp(data, "MVTX", 4) != 0) return false;
 	uint32_t w = 0, h = 0, comp_size = 0;
 	std::memcpy(&w, data + 4, 4);
@@ -427,7 +427,7 @@ bool decode_mvtex2(const uint8_t* data, size_t size,
 				   int& out_log_w, int& out_log_h,
 				   int& out_phys_w, int& out_phys_h,
 				   PixelFormat& out_fmt, bool& out_half_res,
-				   std::vector<uint8_t>& out_pixels) {
+				   pixel_pool::PixelBuffer& out_pixels) {
 	if (size < 20 || std::memcmp(data, "MVT2", 4) != 0) return false;
 	uint32_t phys_w = 0, phys_h = 0, flags = 0, comp_size = 0;
 	std::memcpy(&phys_w, data + 4, 4);

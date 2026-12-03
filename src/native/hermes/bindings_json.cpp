@@ -262,7 +262,11 @@ public:
 		  global_(rt.global()),
 		  obj_create_(global_.getPropertyAsObject(rt, "Object").getPropertyAsFunction(rt, "create")),
 		  obj_set_proto_(global_.getPropertyAsObject(rt, "Object").getPropertyAsFunction(rt, "setPrototypeOf")),
-		  prop_prototype_(jsi::PropNameID::forAscii(rt, "prototype")) {}
+		  prop_prototype_(jsi::PropNameID::forAscii(rt, "prototype")) {
+		prop_cache_.reserve(256);
+		proto_cache_.reserve(64);
+		registry_.reserve(16384);
+	}
 
 	std::optional<jsi::Value> parse_root() {
 		skip_ws();
@@ -272,13 +276,13 @@ public:
 		if (!ok_) return std::nullopt;
 		// Resolve any rare forward '@r' circular references
 		for (const auto& pr : pending_refs_) {
-			auto it = registry_.find(pr.ref_id);
-			if (it == registry_.end()) continue;
+			const jsi::Value* target = lookup_reg(pr.ref_id);
+			if (!target) continue;
 			jsi::Object parent = pr.parent.asObject(rt_);
 			if (pr.is_array) {
-				parent.asArray(rt_).setValueAtIndex(rt_, pr.index, jsi::Value(rt_, it->second));
+				parent.asArray(rt_).setValueAtIndex(rt_, pr.index, jsi::Value(rt_, *target));
 			} else {
-				parent.setProperty(rt_, intern_prop(pr.key), jsi::Value(rt_, it->second));
+				parent.setProperty(rt_, intern_prop(pr.key), jsi::Value(rt_, *target));
 			}
 		}
 		return root;
@@ -286,6 +290,30 @@ public:
 
 private:
 	static constexpr int kMaxDepth = 100;
+	static constexpr size_t kFlatRegCap = 262144;
+
+	void register_id(int64_t id, jsi::Value val) {
+		if (id <= 0) return;
+		size_t idx = static_cast<size_t>(id);
+		if (idx < kFlatRegCap) {
+			if (idx >= registry_.size()) {
+				registry_.resize(idx + 1);
+			}
+			registry_[idx].emplace(std::move(val));
+		} else {
+			extra_registry_.emplace(id, std::move(val));
+		}
+	}
+
+	const jsi::Value* lookup_reg(int64_t id) const {
+		if (id <= 0) return nullptr;
+		size_t idx = static_cast<size_t>(id);
+		if (idx < registry_.size() && registry_[idx].has_value()) {
+			return &(*registry_[idx]);
+		}
+		auto it = extra_registry_.find(id);
+		return (it != extra_registry_.end()) ? &it->second : nullptr;
+	}
 
 	struct PendingRef {
 		jsi::Value parent;
@@ -498,12 +526,12 @@ private:
 			arr.setValueAtIndex(rt_, i, std::move(elems[i]));
 		}
 		if (reg_id > 0) {
-			registry_.emplace(reg_id, jsi::Value(rt_, arr));
+			register_id(reg_id, jsi::Value(rt_, arr));
 		}
 		for (const auto& lr : local_refs) {
-			auto it = registry_.find(lr.second);
-			if (it != registry_.end()) {
-				arr.setValueAtIndex(rt_, lr.first, jsi::Value(rt_, it->second));
+			const jsi::Value* target = lookup_reg(lr.second);
+			if (target) {
+				arr.setValueAtIndex(rt_, lr.first, jsi::Value(rt_, *target));
 			} else {
 				pending_refs_.push_back(PendingRef{jsi::Value(rt_, arr), {}, lr.first, true, lr.second});
 			}
@@ -542,7 +570,7 @@ private:
 				obj = jsi::Object(rt_);
 			}
 			if (cid > 0 && !registered) {
-				registry_.emplace(cid, jsi::Value(rt_, *obj));
+				register_id(cid, jsi::Value(rt_, *obj));
 				registered = true;
 			}
 		};
@@ -560,7 +588,7 @@ private:
 			if (klen == 2 && kptr[0] == '@' && kptr[1] == 'c') {
 				cid = static_cast<int64_t>(parse_number());
 				if (obj.has_value() && cid > 0 && !registered) {
-					registry_.emplace(cid, jsi::Value(rt_, *obj));
+					register_id(cid, jsi::Value(rt_, *obj));
 					registered = true;
 				}
 			} else if (klen == 1 && kptr[0] == '@') {
@@ -585,9 +613,9 @@ private:
 					ok_ = false;
 					return jsi::Value::undefined();
 				}
-				auto it = registry_.find(ref_id);
-				if (it != registry_.end()) {
-					return jsi::Value(rt_, it->second);
+				const jsi::Value* target = lookup_reg(ref_id);
+				if (target) {
+					return jsi::Value(rt_, *target);
 				}
 				if (out_pending_ref) *out_pending_ref = ref_id;
 				return jsi::Value::undefined();
@@ -609,7 +637,7 @@ private:
 					skip_ws();
 					if (tkl == 2 && tkp[0] == '@' && tkp[1] == 'c') {
 						cid = static_cast<int64_t>(parse_number());
-						if (cid > 0) registry_.emplace(cid, jsi::Value(rt_, arr));
+						if (cid > 0) register_id(cid, jsi::Value(rt_, arr));
 					} else {
 						parse_value(depth + 1, nullptr);
 					}
@@ -695,7 +723,8 @@ private:
 	jsi::PropNameID prop_prototype_;
 	std::unordered_map<std::string, jsi::PropNameID> prop_cache_;
 	std::unordered_map<std::string, jsi::Value> proto_cache_;
-	std::unordered_map<int64_t, jsi::Value> registry_;
+	std::vector<std::optional<jsi::Value>> registry_;
+	std::unordered_map<int64_t, jsi::Value> extra_registry_;
 	std::vector<PendingRef> pending_refs_;
 };
 

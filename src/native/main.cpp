@@ -1,6 +1,7 @@
 #include "audio/audio.h"
 #include "gfx/canvas2d.h"
 #include "gfx/error_screen.h"
+#include "gfx/pixel_pool.h"
 #include "hermes/runtime.h"
 #include "platform/platform.h"
 #include "gfx/renderer.h"
@@ -241,11 +242,12 @@ int main(int argc, char** argv) {
 	platform::init(game_dir_override, pak_override);
 	double t_plat = platform::now_ms();
 #ifdef PLATFORM_VITA
-	// Reserve Hermes GC segment pool BEFORE vitaGL / SDL2 allocates user RAM memblocks
+	// Reserve isolated OS memblock pools BEFORE vitaGL / SDL2 allocates user RAM memblocks
 	ensure_hermes_pool();
 	platform::log_info("HermesHeap pool: %u MB at 0x%08x",
 					   static_cast<unsigned>((g_hermes_num_segs * kHermesSegSize) / (1024 * 1024)),
 					   static_cast<unsigned>(g_hermes_pool_base));
+	pixel_pool::init();
 #endif
 	double t_pool = platform::now_ms();
 	platform::log_info("Fear & Hunger Static Hermes AOT Runtime starting (game_dir=%s)", platform::game_dir().c_str());
@@ -585,6 +587,7 @@ int main(int argc, char** argv) {
 	js.shutdown();
 	audio.shutdown();
 	renderer.shutdown();
+	pixel_pool::shutdown();
 	platform::shutdown();
 	if (!headless) SDL_Quit();
 #ifdef PLATFORM_VITA

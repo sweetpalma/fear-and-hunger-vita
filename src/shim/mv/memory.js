@@ -273,4 +273,17 @@
 				}
 			};
 		}
+		// Never return an errored Bitmap from ImageCache (e.g. after a transient OOM):
+		// evict it on lookup so ImageManager cleanly retries loading the image.
+		if (typeof global.ImageCache === 'function' && global.ImageCache.prototype.get) {
+			var _origImgCacheGet = global.ImageCache.prototype.get;
+			global.ImageCache.prototype.get = function(key) {
+				var bm = _origImgCacheGet.call(this, key);
+				if (bm && bm.isError && bm.isError()) {
+					if (this._items) delete this._items[key];
+					return null;
+				}
+				return bm;
+			};
+		}
 	});

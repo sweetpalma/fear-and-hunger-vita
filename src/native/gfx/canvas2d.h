@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gfx/pixel_pool.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -136,7 +138,7 @@ private:
 	uint64_t version_ = 1;
 	mutable bool dirty_ = true;
 	mutable int dirty_x0_ = 0, dirty_y0_ = 0, dirty_x1_ = 0, dirty_y1_ = 0;
-	mutable std::vector<uint8_t> pixels_;
+	mutable pixel_pool::PixelBuffer pixels_;
 	CanvasState state_;
 	std::vector<CanvasState> stack_;
 };

@@ -206,7 +206,11 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
 		if (tex_cache_.size() <= 5) {
 			platform::log_info("sync_texture: CreateTexture id=%d (%dx%d bpp=%u)", canvas_id, pw, ph, static_cast<unsigned>(bpp));
 		}
-		int access = canvas.is_file_backed() ? SDL_TEXTUREACCESS_STATIC : SDL_TEXTUREACCESS_STREAMING;
+
+		// Always use STATIC: we only ever upload via SDL_UpdateTexture() (never SDL_LockTexture).
+		// On Vita SDL2 (vitaGL), STREAMING allocates a full w*h*bpp CPU shadow buffer via SDL_malloc
+		// in Newlib for every mutable canvas, wasting 15-18 MB and fragmenting the 68 MB Newlib heap.
+		int access = SDL_TEXTUREACCESS_STATIC;
 		SDL_Texture* tex = SDL_CreateTexture(sdl_renderer_, sdl_fmt, access, pw, ph);
 		// If VRAM is fragmented/full, evict older cached textures and retry
 		while (!tex && evict_oldest_texture(canvas_id)) {

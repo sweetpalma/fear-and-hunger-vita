@@ -99,7 +99,8 @@ What it does:
    - `Scene_Boot`: ~2.5 MB
    - `Scene_Title`: ~10.3 MB
    - Dense dungeon maps & combat: **~18–39 MB**
- - **Newlib Heap:** **104 MB** (`_newlib_heap_size_user`, `mv_config::kVitaNewlibHeapBytes`) for C++ runtime, mutable `Canvas2D` surfaces, audio buffers, and temporary image decode buffers (immediately evicted from CPU RAM after GPU upload for file-backed textures; auto-unloaded above `24 MB`).
+ - **Newlib Heap:** **68 MB** (`_newlib_heap_size_user`, `mv_config::kVitaNewlibHeapBytes`) for C++ runtime, STL structures, audio buffers, and small (`< 4 KB`) allocations.
+ - **Isolated CanvasPool Memblock:** **36 MB** (`mv_config::kVitaCanvasPoolBytes`, `src/native/gfx/pixel_pool.cpp`) coalescing boundary-tag allocator exclusively for `Canvas2D` and `ImageLoader` pixel buffers (`>= 4 KB`), preventing large textures from fragmenting Newlib's `dlmalloc` arena (file-backed CPU pixels are still immediately evicted after GPU upload and auto-unloaded above `24 MB` or on OOM).
  - **Worker Threads:** 2 async image decode threads × 256 KB stack + 1 async OGG audio streamer thread × 256 KB stack.
  - **Image Cache LRU Budget:** 6 MPix (plus deterministic `SceneManager.changeScene` window teardown keeping `img/system/` and 8 recent tilesets).
  - **GPU VRAM Texture Cache Budget:** **18 MB** LRU (`mv_config::kMaxVramBytes`, with OOM eviction retry inside Vita's 128 MB VRAM).

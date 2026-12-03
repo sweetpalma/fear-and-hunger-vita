@@ -10,9 +10,11 @@ constexpr size_t kKiB = 1024;
 constexpr size_t kMiB = 1024 * 1024;
 
 // --- PS Vita OS Heap & Stack Partitioning (src/native/main.cpp) ---
-// Vita user RAM (~256 MB) is split between Newlib heap, the isolated Hermes HadesGC memblock
+// Vita user RAM (~256 MB) is split between Newlib heap, the isolated CanvasPool memblock
+// (for Canvas2D/ImageLoader pixel buffers), the isolated Hermes HadesGC memblock
 // (+4 MB alignment slack), vitaGL's ram_mempool (~46 MB), eboot.bin (~15 MB), and thread stacks.
-constexpr size_t kVitaNewlibHeapBytes      = 104 * kMiB;
+constexpr size_t kVitaNewlibHeapBytes      =  68 * kMiB;
+constexpr size_t kVitaCanvasPoolBytes      =  36 * kMiB; // Isolated coalescing pool for >=4 KB pixel buffers
 constexpr size_t kVitaMainThreadStackBytes =   4 * kMiB;
 
 // --- Static Hermes HadesGC Pool (src/native/main.cpp, src/native/hermes/runtime.cpp) ---
@@ -58,7 +60,7 @@ constexpr int    kAudioBufferSamples       = 1024;
 // --- JS Scene Teardown & ImageCache Thresholds (exposed via __native.memoryConfig -> src/shim/mv/memory.js) ---
 constexpr double kGcJsHeapLimitMB          =  36.0; // Trigger GC on scene change above this live JS heap
 constexpr double kGcCanvasMapLimitMB       =  20.0; // Trigger GC on Map -> Map above this mutable canvas MB
-constexpr double kGcCanvasUiLimitMB        =  28.0; // Trigger GC on UI transitions above this mutable canvas MB
+constexpr double kGcCanvasUiLimitMB        =  18.0; // Trigger GC on UI transitions above this mutable canvas MB
 constexpr int    kImageCacheKeepOthers     =  16;   // Non-tileset entries kept by _trimImageCacheLRU()
 constexpr int    kImageCacheKeepTilesets   =   8;   // Recent tilesets pinned across room transitions
 constexpr double kImageCacheLimitPix       = 6000000.0; // ImageCache.limit (6 MPix)
