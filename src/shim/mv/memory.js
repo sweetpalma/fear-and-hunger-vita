@@ -61,7 +61,7 @@
 			// Per-phase timings have to stay inline: a wrapper cannot measure the
 			// term/gc/create phases inside this replaced function. Gated so a
 			// non-profiling build pays nothing for them.
-			var PROF = !!MV.flags.profile;
+			var PROF = !!MV.config.profile;
 
 			SceneManager.changeScene = function() {
 				if (this.isSceneChanging() && !this.isCurrentSceneBusy()) {

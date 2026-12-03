@@ -47,26 +47,26 @@ def default_shermes() -> str:
     return "build/hermes_macos/bin/shermes"
 
 
-def read_flag_names(shim_dir: Path) -> set:
-    """Collect the MV.flags keys declared in registry.js.
+def read_config_names(shim_dir: Path) -> set:
+    """Collect the MV.config keys declared in registry.js.
 
-    Used to reject a misspelled --flag at build time instead of silently
+    Used to reject a misspelled --config/--flag at build time instead of silently
     setting a property no patch ever reads.
     """
     text = (shim_dir / "registry.js").read_text(encoding="utf-8")
-    match = re.search(r"MV\.flags\s*=\s*\{(.*?)\n[ \t]*\};", text, re.S)
+    match = re.search(r"MV\.config\s*=\s*\{(.*?)\n[ \t]*\};", text, re.S)
     if not match:
-        raise ValueError("Could not find the MV.flags block in registry.js")
+        raise ValueError("Could not find the MV.config block in registry.js")
     return set(re.findall(r"^[ \t]+([A-Za-z_]\w*)\s*:", match.group(1), re.M))
 
 
 def parse_flag_overrides(shim_dir: Path, debug: bool, flag_args) -> dict:
-    """Build the {flag: value} map to inject, validated against registry.js."""
-    known = read_flag_names(shim_dir)
+    """Build the {key: value} map to inject into MV.config, validated against registry.js."""
+    known = read_config_names(shim_dir)
     overrides = {}
 
     if debug:
-        # --debug is just a preset over the two diagnostics flags; debug.js reads
+        # --debug is just a preset over the two diagnostics keys; debug.js reads
         # 'profile' to decide whether to install its profilers at all, and
         # 'deepEventProfile' to add per-event timing inside MapProf/EvProf.
         overrides["profile"] = True
@@ -74,12 +74,12 @@ def parse_flag_overrides(shim_dir: Path, debug: bool, flag_args) -> dict:
 
     for item in flag_args:
         if "=" not in item:
-            raise ValueError(f"--flag expects KEY=VALUE, got {item!r}")
+            raise ValueError(f"--config expects KEY=VALUE, got {item!r}")
         key, _, raw = item.partition("=")
         key = key.strip()
         if key not in known:
             raise ValueError(
-                f"unknown flag {key!r}; registry.js declares: {', '.join(sorted(known))}"
+                f"unknown config key {key!r}; registry.js declares: {', '.join(sorted(known))}"
             )
         try:
             overrides[key] = json.loads(raw)
@@ -136,15 +136,15 @@ def bundle_shim(shim_dir: Path, out_file: Path, exclude_tags=(), flag_overrides=
     # MV.run() yet -- the phases are driven later from C++ via __patchRpgCore
     # and __triggerOnload, so the patches still see the overridden values.
     if flag_overrides:
-        chunks.append("\n// === build-time flag overrides (tools/js_compile.py) ===\n")
+        chunks.append("\n// === build-time config overrides (tools/js_compile.py) ===\n")
         summary = []
         for key in sorted(flag_overrides):
             literal = json.dumps(flag_overrides[key])
-            chunks.append(f"    MV.flags.{key} = {literal};\n")
+            chunks.append(f"    MV.config.{key} = {literal};\n")
             summary.append(f"{key}={literal}")
         # Surfaced in debug.log so a profiling build is never mistaken for a
         # release one when reading a log after the fact.
-        banner = json.dumps("[Build] MV.flags overridden: " + " ".join(summary))
+        banner = json.dumps("[Build] MV.config overridden: " + " ".join(summary))
         chunks.append(f"    console.log({banner});\n")
 
     chunks.append("\n})(globalThis);\n")
@@ -172,14 +172,16 @@ def main() -> int:
     ap.add_argument(
         "--debug",
         action="store_true",
-        help="profiling build: sets MV.flags.profile and MV.flags.deepEventProfile",
+        help="profiling build: sets MV.config.profile and MV.config.deepEventProfile",
     )
     ap.add_argument(
+        "--config",
         "--flag",
+        dest="flag",
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="override one MV.flag from registry.js, value as JSON (repeatable)",
+        help="override one MV.config key from registry.js, value as JSON (repeatable)",
     )
     args = ap.parse_args()
 

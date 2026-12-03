@@ -5,7 +5,7 @@
 	MV.patch({
 		id: 'gameplay.map-refresh',
 		phase: 'onload',
-		flag: 'incrementalRefresh',
+		configFlag: 'incrementalRefresh',
 		kind: 'approximation',
 		patches: [
 			'Game_Switches.prototype.setValue',
@@ -206,7 +206,7 @@
 		// some do it per instance, so resolving a code -> function table up front would go
 		// stale. Caching only the name keeps all of that working.
 		if (typeof global.Game_Interpreter !== 'function') return;
-		if (MV.flags.nativeInterpreter && typeof __native.interpRun === 'function') return;
+		if (MV.config.nativeInterpreter && typeof __native.interpRun === 'function') return;
 
 		var _cmdNames = [];
 
@@ -237,7 +237,7 @@
 	MV.patch({
 		id: 'gameplay.native-interpreter',
 		phase: 'onload',
-		flag: 'nativeInterpreter',
+		configFlag: 'nativeInterpreter',
 		kind: 'transparent',
 		wraps: [
 			'Game_Switches.prototype.setValue',
@@ -270,7 +270,6 @@
 		]
 	}, function () {
 		if (typeof global.Game_Interpreter !== 'function') return;
-		if (MV.flags.nativeInterpreter && typeof __native.interpRun === 'function') return;
 		if (typeof __native.interpRun !== 'function') return;
 
 		// Commands overridden by Fear & Hunger plugins (YEP_MessageCore: 101,
@@ -433,7 +432,7 @@
 	MV.patch({
 		id: 'gameplay.events',
 		phase: 'onload',
-		flag: 'throttleEvents',
+		configFlag: 'throttleEvents',
 		kind: 'approximation',
 		// setupEvents is owned by 'gameplay.map-refresh', and setImage/requestAnimation/
 		// requestBalloon by 'render.lazy-character-sprites' (render.js loads first);
@@ -518,7 +517,7 @@
 				global.Game_Map.prototype.isAnyEventStartingQuick = global.Game_Map.prototype.isAnyEventStarting;
 			}
 			// Deep-profiler hooks (see "EvProf"/"MapProf" logs). Set to false to remove the per-event timing cost.
-			var _DEEP_PROF = !!MV.flags.deepEventProfile;
+			var _DEEP_PROF = !!MV.config.deepEventProfile;
 			var _evCost = {}, _evCalls = {}, _evTrig = {}, _ceCost = {}, _evTotalCalls = 0;
 			global.__mvEvProf = { cost: _evCost, calls: _evCalls, trig: _evTrig, ceCost: _ceCost };
 			function _updEv(ev) {
@@ -572,7 +571,7 @@
 				var interp = ce._interpreter;
 				if (!interp) return 0;
 				if (!interp.isRunning()) interp.setup(ce.list());
-				if (MV.flags.nativeInterpreter && typeof __native.interpRun === 'function' && interp._list) {
+				if (MV.config.nativeInterpreter && typeof __native.interpRun === 'function' && interp._list) {
 					var lid = global.__mvGetInterpListId ? global.__mvGetInterpListId(interp._list) : 0;
 					return __native.interpRun(interp, lid, deadline);
 				}
@@ -597,14 +596,14 @@
 			}
 
 			// Common events that bypass the budget and run to completion every frame, from
-			// MV.flags.uncappedCommonEvents. Entries may be ids or names, e.g. [88] or ['DASH'].
+			// MV.config.uncappedCommonEvents. Entries may be ids or names, e.g. [88] or ['DASH'].
 			// Cached by array identity and length, so replacing (or push/pop-ing) the array at
 			// runtime is picked up on the next frame.
 			var _uncapSrc = null, _uncapLen = -1, _uncapMap = null;
 			var _ceNames = null, _ceNamesSrc = null;
 
 			function _uncapped() {
-				var arr = MV.flags.uncappedCommonEvents;
+				var arr = MV.config.uncappedCommonEvents;
 				var len = arr ? arr.length : 0;
 				if (global.$dataCommonEvents !== _ceNamesSrc) {
 					// Database (re)loaded: drop the cached name lookup and the resolved ids.
@@ -665,7 +664,7 @@
 				// Does not extend an already-running boost: one change gives exactly one
 				// window, so a burst of writes during a cutscene cannot stack indefinitely.
 				if (_boostFrames > 0) return;
-				_boostFrames = +MV.flags.commonEventBoostFrames || 0;
+				_boostFrames = +MV.config.commonEventBoostFrames || 0;
 			}
 
 			function _hookStateWrite(proto, name) {
@@ -724,7 +723,7 @@
 				return pct;
 			};
 
-			var _capCe = !!MV.flags.capCommonEvents;
+			var _capCe = !!MV.config.capCommonEvents;
 			function _updateCommonEvents(ces) {
 				var nCe = ces.length;
 				if (nCe === 0) return;
@@ -742,12 +741,12 @@
 				for (var d = 0; d < nCe; d++) {
 					if (uncap[ces[d]._commonEventId]) _updCe(ces[d]);
 				}
-				var ms = +MV.flags.commonEventBudgetMs;
+				var ms = +MV.config.commonEventBudgetMs;
 				_boostTotalFrames++;
 				if (_boostFrames > 0) {
 					_boostFrames--;
 					_boostOnFrames++;
-					var boost = +MV.flags.commonEventBoostMs;
+					var boost = +MV.config.commonEventBoostMs;
 					if (boost > ms) ms = boost;
 				}
 				// While a message, choice or number input is on screen the player cannot
@@ -768,7 +767,7 @@
 				// updateWaitMode('message') and needs no CPU to keep waiting; the window
 				// advances the text, not the interpreter, so this cannot deadlock.
 				_msgTotalFrames++;
-				var msgCap = +MV.flags.commonEventMessageMs;
+				var msgCap = +MV.config.commonEventMessageMs;
 				if (msgCap >= 0 && global.$gameMessage && global.$gameMessage.isBusy()) {
 					_msgOnFrames++;
 					if (ms > msgCap) ms = msgCap;
@@ -999,6 +998,12 @@
 						var mask = dense ? ((_clsArrow[id] && shiftHeld) ? 1 : 7) : 0;
 						if (mask === 0 || ((id + f) & mask) === 0) {
 							_updEv(ev);
+						} else if (ev._interpreter && ev._interpreter._waitCount > 0) {
+							// Keep Wait N commands (e.g. Smash Pit Elite Guard Wait 200) ticking at
+							// real 1:1 frame rate instead of 8x slower under parallel throttling.
+							if (--ev._interpreter._waitCount <= 0) {
+								_updEv(ev);
+							}
 						}
 					} else {
 						// CLS_ACTIVE: moving, chasing, or temporarily busy -> full rate.

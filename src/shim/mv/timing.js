@@ -22,11 +22,11 @@
 			}
 			// 1 logic step per rendered frame + smooth real-time movement speed compensation + profiler.
 			// The update/render split has to be timed inline (a wrapper only sees the
-			// whole call), so it is gated on MV.flags.profile. t0 is always needed:
+			// whole call), so it is gated on MV.config.profile. t0 is always needed:
 			// the speed scale is derived from it.
 			var _perfFrames = 0, _perfUpdMs = 0, _perfRenMs = 0, _perfUpdMax = 0;
 			var _lastFrameMs = __native.now();
-			var PROF = !!MV.flags.profile;
+			var PROF = !!MV.config.profile;
 			// GC attribution. collections/60f alone does not say what GC costs, and a mean
 			// update time alone cannot tell a flat per-write tax (write barriers) from
 			// periodic pauses. The pair does: pauses show up as updMax >> update.
@@ -130,7 +130,7 @@
 		// either way, 133 ms at 60 FPS and 267 ms at 30.
 		//
 		// Keyed off the same smoothed delta movement uses (_vitaSpeedScale) rather than off
-		// MV.flags.frameCap, for two reasons: a map running *below* its cap gets sped up by
+		// MV.config.frameCap, for two reasons: a map running *below* its cap gets sped up by
 		// what it actually lost rather than by what it was supposed to hit, and with
 		// frameCap = 0 the scale settles at 1.0 so every call below is a no-op -- the patch
 		// costs nothing when frames are already on time, and still compensates a heavy map

@@ -60,7 +60,7 @@
 	// gameplay.ui-speed-scale compensate the frame-timed movement, UI and animation timers
 	// from real frame delta, so there is no longer a scene that needs exempting.
 	if (typeof __native.setFrameCap === 'function') {
-		__native.setFrameCap(+MV.flags.frameCap || 0);
+		__native.setFrameCap(+MV.config.frameCap || 0);
 	}
 
 	var _nextTimerId = 1;

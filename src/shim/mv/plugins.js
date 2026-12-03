@@ -7,7 +7,7 @@
 	MV.patch({
 		id: 'render.lighting',
 		phase: 'onload',
-		flag: 'gpuLighting',
+		configFlag: 'gpuLighting',
 		kind: 'approximation',
 		patches: ['Spriteset_Map.prototype.createLightmask']
 	}, function () {
@@ -196,7 +196,7 @@
 	MV.patch({
 		id: 'gameplay.event-chase',
 		phase: 'onload',
-		flag: 'throttleEvents',
+		configFlag: 'throttleEvents',
 		kind: 'approximation',
 		patches: ['Game_Event.prototype.updateSelfMovement', 'Game_Event.prototype.updateAlert']
 	}, function () {
@@ -227,7 +227,7 @@
 	MV.patch({
 		id: 'gameplay.plugin-disables',
 		phase: 'onload',
-		flag: 'pluginDisables',
+		configFlag: 'pluginDisables',
 		kind: 'approximation',
 		patches: [
 			'DataManager.processKeyConfigCommentTags',
@@ -244,7 +244,6 @@
 		if (typeof global.Scene_Map === 'function' && global.Scene_Map.prototype.createDarkCover) {
 			global.Scene_Map.prototype.createDarkCover = function() {};
 		}
-
 		// Disable FilterController per-frame WebGL filter updates (native 2D renderer skips WebGL filters)
 		if (typeof global.Scene_Map === 'function' && global.Scene_Map.prototype.updateTKMfilters) {
 			global.Scene_Map.prototype.updateTKMfilters = function() {};

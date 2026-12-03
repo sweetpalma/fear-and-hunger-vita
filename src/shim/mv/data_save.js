@@ -41,7 +41,7 @@
 				}
 				if (src === 'CommonEvents.json' && __native.fileExists('data/CommonEvents_meta.json')) {
 					var ceMeta = JSON.parse(__native.readText('data/CommonEvents_meta.json'));
-					var cePROF = !!MV.flags.profile;
+					var cePROF = !!MV.config.profile;
 					var ceCache = MV.cache.byteLru(2048 * 1024); // 2 MB byte budget for parsed common events
 					MV.cache.register('commonEvents', 'session', ceCache.clear);
 					var ceArr = new Array(ceMeta.length);
@@ -93,7 +93,7 @@
 		if (typeof DataManager !== 'undefined' && DataManager.loadMapData) {
 			var _vitaMapCache = MV.cache.countLru(4);
 			MV.cache.register('maps', 'session', _vitaMapCache.clear);
-			var _msPROF = !!MV.flags.profile;
+			var _msPROF = !!MV.config.profile;
 			var _mapScripts = MV.cache.byteLru(1536 * 1024); // 1.5 MB byte budget for parsed map event scripts
 			MV.cache.register('mapScripts', 'session', _mapScripts.clear);
 			function _attachLazyMapScripts(mapTag, mapObj) {

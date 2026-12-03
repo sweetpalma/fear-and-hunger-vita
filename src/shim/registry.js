@@ -5,7 +5,7 @@
 	// Modules register patches instead of mutating RPG Maker MV directly at
 	// load time:
 	//
-	//     MV.patch({ id: 'render.tilemap', phase: 'onload',
+	//     MV.patch({ id: 'render.tilemap', phase: 'onload', configFlag: 'gpuLighting',
 	//                requires: ['Tilemap'], kind: 'transparent',
 	//                patches: ['Tilemap.prototype.setData'] }, function () { ... });
 	//
@@ -22,19 +22,19 @@
 	var MV = {};
 	global.MV = MV;
 
-	// --- Feature flags -------------------------------------------------
+	// --- Runtime config ------------------------------------------------
 	// Transparent patches keep RPG Maker MV semantics identical and only make
 	// things faster or smaller. Approximations trade exact MV behaviour for
 	// Vita performance; set pureMode = true to disable all of them at once and
 	// compare against desktop behaviour.
-	MV.flags = {
+	MV.config = {
 		// transparent
 		nativeInterpreter: true,    // C++ Game_Interpreter (src/native/mv/interpreter.cpp)
 
 		// approximations (behaviour-altering)
-		throttleEvents: true,       // distance/stagger throttling of event updates
-		cullSprites: true,          // viewport culling + stationary sprite throttle
-		incrementalRefresh: true,   // refresh only switch/variable-dependent events
+		throttleEvents: true,       // event update throttling
+		cullSprites: true,          // viewport culling and stationary sprite throttle
+		incrementalRefresh: true,   // refresh only switch or variable-dependent events
 		gpuLighting: true,          // native lightmap instead of TerraxLighting
 		pluginDisables: true,       // skip heavy PC-only plugin work
 		lazyCharacterSprites: true, // no Sprite_Character for events without a graphic
@@ -87,10 +87,10 @@
 
 	// --- Execution -----------------------------------------------------
 	MV._skipReason = function (spec) {
-		if (spec.flag && MV.flags[spec.flag] === false) {
-			return 'flag ' + spec.flag + '=false';
+		if (spec.configFlag && MV.config[spec.configFlag] === false) {
+			return 'config ' + spec.configFlag + '=false';
 		}
-		if (MV.flags.pureMode && spec.kind === 'approximation') {
+		if (MV.config.pureMode && spec.kind === 'approximation') {
 			return 'pureMode';
 		}
 		var req = spec.requires;

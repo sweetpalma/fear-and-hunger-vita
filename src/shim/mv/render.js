@@ -68,7 +68,7 @@
 	MV.patch({
 		id: 'render.lazy-character-sprites',
 		phase: 'onload',
-		flag: 'lazyCharacterSprites',
+		configFlag: 'lazyCharacterSprites',
 		kind: 'approximation',
 		patches: [
 			'Spriteset_Map.prototype.createCharacters',
@@ -192,7 +192,7 @@
 	MV.patch({
 		id: 'render.character-cull',
 		phase: 'onload',
-		flag: 'cullSprites',
+		configFlag: 'cullSprites',
 		kind: 'approximation',
 		patches: ['Sprite_Character.prototype.update']
 	}, function () {
@@ -287,7 +287,7 @@
 	MV.patch({
 		id: 'render.tilemap-sort',
 		phase: 'onload',
-		flag: 'cullSprites',
+		configFlag: 'cullSprites',
 		kind: 'approximation',
 		patches: ['Tilemap.prototype._sortChildren', 'Tilemap.prototype._compareChildOrder']
 	}, function () {

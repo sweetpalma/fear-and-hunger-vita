@@ -17,14 +17,14 @@ Within a phase, patches run in registration order, which is manifest order. Each
 | `id` | Stable name used in logs and conflict reports. |
 | `phase` | Patch phase: either `'rpgcore'` (driven by `window.__patchRpgCore()`, after `js/rpg_core.js`) or `'onload'` (driven by `window.__triggerOnload()`, after all 46 plugins). |
 | `requires` | Global names that must exist, e.g. `['Game_Map']`. A missing one skips the patch instead of silently doing nothing. |
-| `flag` | Feature flag that switches the patch off. |
+| `configFlag` | Boolean key in `MV.config` that switches the patch off when `false`. |
 | `kind` | Patch semantic declaration: either `'transparent'` (identical MV semantics, just faster or smaller) or `'approximation'` (trades exact MV behaviour for Vita performance). |
 | `patches` | Targets this patch owns. Two patches claiming the same target means the second silently shadows the first, so the registry warns at boot. |
 | `wraps` | Targets this patch deliberately decorates on top of another module (what the profilers do). Never warns. |
 
-## Feature Flags
+## Runtime Config (`MV.config`)
 
-| Flag | Default | Controls |
+| Key | Default | Controls |
 |---|---|---|
 | `nativeInterpreter` | `true` | C++ `Game_Interpreter` (`src/native/mv/interpreter.cpp`, all 112 MV commands) |
 | `throttleEvents` | `true` | Distance/stagger throttling of event updates |
@@ -45,7 +45,7 @@ Within a phase, patches run in registration order, which is manifest order. Each
 | `deepEventProfile` | `false` | Per-event timings in `MapProf`/`EvProf` |
 | `saveHotkey` | `true` | Vita `Select` / desktop `F5` opens `Scene_Save` |
 
-`frameCap` is the one flag that is not a JS patch: `env.js` forwards it to `__native.setFrameCap()` at load time and the native main loop in [src/native/main.cpp](../src/native/main.cpp) paces to a moving deadline. Without a cap, framerate tracks map complexity, so a cap evens out how the game feels between areas. It is the single switch for pacing: it applies to every scene, and the two scaling patches below derive from measured frame delta rather than from the cap value, so they compensate a map that drops below its cap and become no-ops at a steady 60 FPS.
+`frameCap` is the one key that is not a JS patch: `env.js` forwards it to `__native.setFrameCap()` at load time and the native main loop in [src/native/main.cpp](../src/native/main.cpp) paces to a moving deadline. Without a cap, framerate tracks map complexity, so a cap evens out how the game feels between areas. It is the single switch for pacing: it applies to every scene, and the two scaling patches below derive from measured frame delta rather than from the cap value, so they compensate a map that drops below its cap and become no-ops at a steady 60 FPS.
 
 Author-written frame counts stay uncompensated and so run at roughly half speed under a 30 FPS cap - the `Wait` event command, `Game_Screen` fades/tone/shake/zoom and `Game_Picture` moves. That group was already slowed inside `Scene_Map` before the cap went game-wide.
 
@@ -54,7 +54,7 @@ Author-written frame counts stay uncompensated and so run at roughly half speed 
 ## 3. Module Overview
 
  - **[registry.js](../src/shim/registry.js):**
-   - **Role:** `MV.patch` / `MV.run` / `MV.wrap`, phase execution, feature flags, duplicate-ownership detection.
+   - **Role:** `MV.patch` / `MV.run` / `MV.wrap`, phase execution, `MV.config`, duplicate-ownership detection.
  - **[core/cache.js](../src/shim/core/cache.js):**
    - **Role:** Centralized JS cache registry (`MV.cache.byteLru`, `countLru`, `register`, `clear`) and unified GC / memory reclaim (`MV.gc.collect`, `onSceneChange`, `onSaveLoad`, `trimImageCache`, `unloadCpu`).
    - **Key Native Bridges (`__native.*`):** `gc`, `memUsageMB`, `memoryConfig`, `canvasStats`, `canvasUnloadCpu`
@@ -138,7 +138,7 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
 `mv.rpg-core` runs in the `rpgcore` phase, immediately after `rpg_core.js` executes:
 
 - **`Graphics` Overrides:** Forces Canvas renderer mode (`isWebGL = false`, `_createRenderer` creates `PIXI.CanvasRenderer`), marks fonts immediately loaded (`isFontLoaded = true`), logs `Graphics.printError` to `debug.log`, and stubs `playVideo`/`isVideoPlaying` (skips `movies/intro.webm`).
-- **`WebAudio` Replacement:** Routes `WebAudio` instances directly to C++ `AudioEngine` via `__native.audioLoad`, `audioPlay`, `audioStop`, `audioPos`, `audioIsPlaying`, and `audioUpdate` (with live `volume`, `pitch`, and `pan` setters). If `__native.audioPlay` returns `false` (e.g., a rarely-used static SE like Save was evicted from `AudioEngine`'s 24-slot mixer table), `WebAudio.prototype.play` transparently reloads `this._url` and replays it.
+- **`WebAudio` Replacement:** Routes `WebAudio` instances directly to C++ `AudioEngine` via `__native.audioLoad`, `audioPlay`, `audioStop`, `audioPos`, and `audioUpdate` (with live `volume`, `pitch`, and `pan` setters).
 
 `mv.graphics-late` then re-applies `isFontLoaded` and guards `Graphics._clearUpperCanvas` in the `onload` phase.
 
@@ -192,7 +192,7 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
 
  - **Diagnostics:** Logs 60-frame `Perf` (with `[WAITING: ...]` image load diagnostics), `[BootProf]`, `[SceneProf]`, `SMProf`, `MapProf`/`EvProf`, and `SceneManager.goto` heap/canvas stats.
  - **Shortcut:** Binds Vita `Select` / desktop `F5` (`keyCode 116`) to open `Scene_Save`.
- - **Note:** The per-phase timers inside `SceneManager.changeScene` (`memory.js`) and `SceneManager.updateMain` (`gameplay.js`) stay inline in those functions, because a wrapper cannot measure phases inside a replaced function. Both read `MV.flags.profile` once at patch time, so `profile: false` skips their `__native.now()` calls and logging entirely.
+ - **Note:** The per-phase timers inside `SceneManager.changeScene` (`memory.js`) and `SceneManager.updateMain` (`timing.js`) stay inline in those functions, because a wrapper cannot measure phases inside a replaced function. Both read `MV.config.profile` once at patch time, so `profile: false` skips their `__native.now()` calls and logging entirely.
 
 ## 5. Tried and Failed
 

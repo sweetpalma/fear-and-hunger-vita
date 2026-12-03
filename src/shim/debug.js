@@ -6,7 +6,7 @@
 		id: 'debug.scene-logging',
 		phase: 'onload',
 		requires: ['SceneManager'],
-		flag: 'profile',
+		configFlag: 'profile',
 		kind: 'transparent',
 		wraps: ['SceneManager.catchException', 'SceneManager.goto']
 	}, function () {
@@ -29,7 +29,7 @@
 	MV.patch({
 		id: 'debug.scene-map-prof',
 		phase: 'onload',
-		flag: 'profile',
+		configFlag: 'profile',
 		kind: 'transparent',
 		wraps: [
 			'Scene_Map.prototype.updateMain',
@@ -165,7 +165,7 @@
 	MV.patch({
 		id: 'debug.save-hotkey',
 		phase: 'onload',
-		flag: 'saveHotkey',
+		configFlag: 'saveHotkey',
 		kind: 'transparent'
 	}, function () {
 		// Debug shortcut: PS Vita Select (or desktop F5, keyCode 116) opens the Save screen
@@ -185,7 +185,7 @@
 	MV.patch({
 		id: 'debug.transition-prof',
 		phase: 'onload',
-		flag: 'profile',
+		configFlag: 'profile',
 		kind: 'transparent',
 		wraps: [
 			'Window.prototype._refreshBack',
@@ -268,7 +268,7 @@
 	MV.patch({
 		id: 'debug.boot-prof',
 		phase: 'onload',
-		flag: 'profile',
+		configFlag: 'profile',
 		kind: 'transparent',
 		wraps: [
 			'DataManager.isDatabaseLoaded',
