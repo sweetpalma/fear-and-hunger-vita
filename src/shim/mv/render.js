@@ -401,3 +401,33 @@
 			global.Sprite.prototype._needsTint = function() { return false; };
 		}
 	});
+
+	MV.patch({
+		id: 'render.encounter-effect',
+		phase: 'onload',
+		kind: 'approximation',
+		patches: ['Scene_Map.prototype.updateEncounterEffect']
+	}, function () {
+		// Keep the encounter white flash, battle BGM, and fade-out, but skip $gameScreen.setZoom()
+		// (GPU tilemap renders at 1x scale, so vanilla zoom shifts sprites unevenly like a shake).
+		if (typeof global.Scene_Map === 'function' && global.Scene_Map.prototype.updateEncounterEffect) {
+			global.Scene_Map.prototype.updateEncounterEffect = function() {
+				if (this._encounterEffectDuration > 0) {
+					this._encounterEffectDuration--;
+					var speed = this.encounterEffectSpeed();
+					var n = speed - this._encounterEffectDuration;
+					if (n === 2) {
+						this.snapForBattleBackground();
+						this.startFlashForEncounter(speed / 2);
+					}
+					if (n === Math.floor(speed / 6)) {
+						this.startFlashForEncounter(speed / 2);
+					}
+					if (n === Math.floor(speed / 2)) {
+						BattleManager.playBattleBgm();
+						this.startFadeOut(this.fadeSpeed());
+					}
+				}
+			};
+		}
+	});
