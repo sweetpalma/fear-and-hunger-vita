@@ -2635,12 +2635,19 @@ bool GameInterpreter::dispatch_command(ExecCtx& ctx, int code, const CompiledCmd
 			script += arr_str(rt, current_params(ctx), 0);
 			script.push_back('\n');
 		}
+		flush_branches(ctx);
 		ctx.interp.setProperty(rt, "_index", jsi::Value(ctx.index));
 		ctx.interp.setProperty(rt, "_indent", jsi::Value(ctx.indent));
 		call_method(rt, ctx.interp, "_mvEvalScript", jsi::String::createFromUtf8(rt, script));
 		// Reload index/wait in case script mutated interpreter state
 		ctx.index = to_i32(rt, ctx.interp.getProperty(rt, "_index"), ctx.index);
 		ctx.wait_count = to_i32(rt, ctx.interp.getProperty(rt, "_waitCount"), ctx.wait_count);
+		{
+			jsi::Value wm = ctx.interp.getProperty(rt, "_waitMode");
+			if (wm.isString() && !wm.asString(rt).utf8(rt).empty()) {
+				ctx.wait_mode_set = true;
+			}
+		}
 		ctx.check_scene_change = true;
 		return true;
 	}
@@ -2665,12 +2672,20 @@ bool GameInterpreter::dispatch_command(ExecCtx& ctx, int code, const CompiledCmd
 		for (size_t i = 0; i < argc; ++i) {
 			args_arr.setValueAtIndex(rt, i, jsi::String::createFromUtf8(rt, parts[i + 1]));
 		}
+		flush_branches(ctx);
 		ctx.interp.setProperty(rt, "_index", jsi::Value(ctx.index));
 		ctx.interp.setProperty(rt, "_indent", jsi::Value(ctx.indent));
 		call_method(rt, ctx.interp, "pluginCommand",
 					jsi::String::createFromUtf8(rt, cmd_name),
 					jsi::Value(std::move(args_arr)));
+		ctx.index = to_i32(rt, ctx.interp.getProperty(rt, "_index"), ctx.index);
 		ctx.wait_count = to_i32(rt, ctx.interp.getProperty(rt, "_waitCount"), ctx.wait_count);
+		{
+			jsi::Value wm = ctx.interp.getProperty(rt, "_waitMode");
+			if (wm.isString() && !wm.asString(rt).utf8(rt).empty()) {
+				ctx.wait_mode_set = true;
+			}
+		}
 		ctx.check_scene_change = true;
 		return true;
 	}
