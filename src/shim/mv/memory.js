@@ -113,7 +113,6 @@
 	MV.patch({
 		id: 'memory.bitmap',
 		phase: 'onload',
-		flag: 'bitmapDedup',
 		kind: 'approximation',
 		patches: [
 			'Bitmap.prototype.width',

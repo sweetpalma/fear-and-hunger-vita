@@ -5,7 +5,6 @@
 	MV.patch({
 		id: 'data.lazy-db',
 		phase: 'onload',
-		flag: 'lazyData',
 		kind: 'transparent',
 		patches: ['DataManager.loadDataFile']
 	}, function () {
@@ -43,7 +42,7 @@
 				if (src === 'CommonEvents.json' && __native.fileExists('data/CommonEvents_meta.json')) {
 					var ceMeta = JSON.parse(__native.readText('data/CommonEvents_meta.json'));
 					var cePROF = !!MV.flags.profile;
-					var ceCache = MV.cache.byteLru((+MV.flags.commonEventCacheKB || 2048) * 1024);
+					var ceCache = MV.cache.byteLru(2048 * 1024); // 2 MB byte budget for parsed common events
 					MV.cache.register('commonEvents', 'session', ceCache.clear);
 					var ceArr = new Array(ceMeta.length);
 					for (var i = 0; i < ceMeta.length; i++) {
@@ -87,7 +86,6 @@
 	MV.patch({
 		id: 'data.map-cache',
 		phase: 'onload',
-		flag: 'mapCache',
 		kind: 'transparent',
 		patches: ['DataManager.loadMapData']
 	}, function () {
@@ -96,7 +94,7 @@
 			var _vitaMapCache = MV.cache.countLru(4);
 			MV.cache.register('maps', 'session', _vitaMapCache.clear);
 			var _msPROF = !!MV.flags.profile;
-			var _mapScripts = MV.cache.byteLru((+MV.flags.mapScriptCacheKB || 1536) * 1024);
+			var _mapScripts = MV.cache.byteLru(1536 * 1024); // 1.5 MB byte budget for parsed map event scripts
 			MV.cache.register('mapScripts', 'session', _mapScripts.clear);
 			function _attachLazyMapScripts(mapTag, mapObj) {
 				if (!mapObj || !mapObj.events) return;
@@ -443,7 +441,6 @@
 	MV.patch({
 		id: 'save.jsonex',
 		phase: 'onload',
-		flag: 'fastJsonEx',
 		kind: 'transparent',
 		patches: ['JsonEx._encode', 'JsonEx._decode', 'JsonEx._cleanMetadata']
 	}, function () {

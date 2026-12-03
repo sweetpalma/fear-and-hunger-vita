@@ -5,7 +5,7 @@
 	// Modules register patches instead of mutating RPG Maker MV directly at
 	// load time:
 	//
-	//     MV.patch({ id: 'render.tilemap', phase: 'onload', flag: 'gpuTilemap',
+	//     MV.patch({ id: 'render.tilemap', phase: 'onload',
 	//                requires: ['Tilemap'], kind: 'transparent',
 	//                patches: ['Tilemap.prototype.setData'] }, function () { ... });
 	//
@@ -29,18 +29,7 @@
 	// compare against desktop behaviour.
 	MV.flags = {
 		// transparent
-		lazyData: true,             // split Troops/CommonEvents loading
-		fastJsonEx: true,           // allocation-light JsonEx encode/decode
-		fastInterpreter: true,      // cached command-code -> method name dispatch
 		nativeInterpreter: true,    // C++ Game_Interpreter (src/native/mv/interpreter.cpp)
-		gpuTilemap: true,           // hand tile data straight to the GPU renderer
-		fastPathfinding: true,      // O(1) spatial hash for A* occupancy
-		bitmapDedup: true,          // avoid _image -> __canvas duplication
-
-		// transparent (memory budget)
-		mapCache: true,             // $dataMap LRU + lazy event command lists
-		mapScriptCacheKB: 1536,     // byte budget for parsed map event scripts (largest map is ~1.3 MB)
-		commonEventCacheKB: 2048,   // byte budget for parsed common event scripts (5.7 MB on disk)
 
 		// approximations (behaviour-altering)
 		throttleEvents: true,       // distance/stagger throttling of event updates
@@ -60,9 +49,6 @@
 
 		// frame capping
 		frameCap: 60,               // applied to every scene; 0 = runtime default (60)
-
-		// diagnostics
-		verifyOccupancy: false,     // cross-check the eventsXyNt hash against a full scan (slow)
 
 		// meta
 		pureMode: false,            // force every 'approximation' patch off

@@ -323,7 +323,6 @@
 	MV.patch({
 		id: 'render.tilemap',
 		phase: 'onload',
-		flag: 'gpuTilemap',
 		kind: 'transparent',
 		patches: [
 			'Tilemap.prototype._createLayers',

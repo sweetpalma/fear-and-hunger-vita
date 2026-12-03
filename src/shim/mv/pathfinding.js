@@ -5,7 +5,6 @@
 	MV.patch({
 		id: 'gameplay.pathfinding',
 		phase: 'onload',
-		flag: 'fastPathfinding',
 		kind: 'transparent',
 		// setupEvents is owned by 'gameplay.map-refresh' and the three movement methods by
 		// 'gameplay.events'; this patch only decorates them.
@@ -133,33 +132,6 @@
 			_hookMove('moveDiagonally');
 			_hookMove('jump');
 			_hookMove('setThrough');
-
-			// Optional self-check: compares the hash against a full scan and logs any divergence.
-			// Off by default; enable MV.flags.verifyOccupancy when touching the hooks above.
-			if (MV.flags.verifyOccupancy) {
-				var _vOrig = global.Game_Map.prototype.eventsXyNt;
-				var _vCount = 0;
-				global.Game_Map.prototype.eventsXyNt = function(x, y) {
-					var fast = _vOrig.call(this, x, y);
-					var slow = [];
-					var evs = this.events();
-					for (var i = 0; i < evs.length; i++) {
-						var e = evs[i];
-						if (e && e._x === x && e._y === y && !e._through) slow.push(e);
-					}
-					if (fast.length !== slow.length) {
-						if (_vCount++ < 20) {
-							console.error('MV occupancy mismatch at ' + x + ',' + y +
-								': hash=' + fast.length + ' scan=' + slow.length +
-								' (ids hash=' + fast.map(function(e) { return e._eventId; }).join(',') +
-								' scan=' + slow.map(function(e) { return e._eventId; }).join(',') + ')');
-						}
-						return slow;
-					}
-					return fast;
-				};
-				console.log('MV: occupancy hash verification enabled (slow)');
-			}
 
 			if (typeof global.Game_Event === 'function') {
 				global.Game_Event.prototype.searchLimit = function() {

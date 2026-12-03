@@ -188,7 +188,6 @@
 	MV.patch({
 		id: 'gameplay.interpreter-dispatch',
 		phase: 'onload',
-		flag: 'fastInterpreter',
 		kind: 'transparent',
 		patches: ['Game_Interpreter.prototype.executeCommand']
 	}, function () {
