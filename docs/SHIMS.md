@@ -12,45 +12,6 @@ Modules do not mutate RPG Maker MV at load time. They register patches, and the 
 
 Within a phase, patches run in registration order, which is manifest order. Each one runs inside a try-catch block, so a single broken patch is reported instead of killing boot.
 
-| Field | Meaning |
-|---|---|
-| `id` | Stable name used in logs and conflict reports. |
-| `phase` | Patch phase: either `'rpgcore'` (driven by `window.__patchRpgCore()`, after `js/rpg_core.js`) or `'onload'` (driven by `window.__triggerOnload()`, after all 46 plugins). |
-| `requires` | Global names that must exist, e.g. `['Game_Map']`. A missing one skips the patch instead of silently doing nothing. |
-| `configFlag` | Boolean key in `MV.config` that switches the patch off when `false`. |
-| `kind` | Patch semantic declaration: either `'transparent'` (identical MV semantics, just faster or smaller) or `'approximation'` (trades exact MV behaviour for Vita performance). |
-| `patches` | Targets this patch owns. Two patches claiming the same target means the second silently shadows the first, so the registry warns at boot. |
-| `wraps` | Targets this patch deliberately decorates on top of another module (what the profilers do). Never warns. |
-
-## Runtime Config (`MV.config`)
-
-| Key | Default | Controls |
-|---|---|---|
-| `nativeInterpreter` | `true` | C++ `Game_Interpreter` (`src/native/mv/interpreter.cpp`, all 112 MV commands) |
-| `throttleEvents` | `true` | Distance/stagger throttling of event updates |
-| `cullSprites` | `true` | Viewport culling + stationary sprite throttle |
-| `incrementalRefresh` | `true` | Refresh only switch/variable/self-switch-dependent events |
-| `gpuLighting` | `true` | Native lightmap instead of `TerraxLighting` |
-| `pluginDisables` | `true` | Skip heavy PC-only plugin work |
-| `lazyCharacterSprites` | `true` | No `Sprite_Character` for events without a graphic |
-| `capCommonEvents` | `true` | Shared per-frame command budget instead of 1/16 rate throttling |
-| `commonEventBudgetMs` | `2` | Milliseconds per frame shared across parallel common events (`0` disables them) |
-| `commonEventBoostMs` | `10` | Raised budget for a window after a real state change |
-| `commonEventBoostFrames` | `45` | How long that boost lasts (`0` disables it) |
-| `commonEventMessageMs` | `1` | Budget ceiling while a message/choice/number input is on screen (`-1` disables the cap) |
-| `uncappedCommonEvents` | `[88]` | Common events exempt from the budget — ids or names, e.g. `[88]` or `['DASH']` |
-| `frameCap` | `60` | Main-loop frame cap in FPS (`0` uses the runtime default of 60) |
-| `pureMode` | `false` | Force **every** `'approximation'` patch off at once |
-| `profile` | `false` | Run the profilers in `debug.js` |
-| `deepEventProfile` | `false` | Per-event timings in `MapProf`/`EvProf` |
-| `saveHotkey` | `true` | Vita `Select` / desktop `F5` opens `Scene_Save` |
-
-`frameCap` is the one key that is not a JS patch: `env.js` forwards it to `__native.setFrameCap()` at load time and the native main loop in [src/native/main.cpp](../src/native/main.cpp) paces to a moving deadline. Without a cap, framerate tracks map complexity, so a cap evens out how the game feels between areas. It is the single switch for pacing: it applies to every scene, and the two scaling patches below derive from measured frame delta rather than from the cap value, so they compensate a map that drops below its cap and become no-ops at a steady 60 FPS.
-
-Author-written frame counts stay uncompensated and so run at roughly half speed under a 30 FPS cap - the `Wait` event command, `Game_Screen` fades/tone/shake/zoom and `Game_Picture` moves. That group was already slowed inside `Scene_Map` before the cap went game-wide.
-
-`capCommonEvents`, `commonEventBudgetMs` and `uncappedCommonEvents` take effect inside the `gameplay.events` patch, so they also require `throttleEvents` (and therefore `pureMode: false`): turning off event throttling restores stock MV common-event scheduling as well.
-
 ## 3. Module Overview
 
  - **[registry.js](../src/shim/registry.js):**
@@ -144,15 +105,15 @@ Replaces `pixi.js` v4.5.4 (1.2 MB) with a ~440-line scene graph that renders dir
 
 ### [data_save.js](../src/shim/mv/data_save.js)
 
- - **`DataManager.loadDataFile`:** Intercepts `Troops.json` (served via ES6 `Proxy` from `data/troops/<id>.json`, LRU cap 8) and `CommonEvents.json` (lazy `.list` getters from `data/common_events/<id>.json`, LRU cap 128).
- - **`DataManager.loadMapData`:** Caches the last 4 parsed `$dataMap` objects and attaches lazy `.list` getters for split `data/map_scripts/<MapXXX>/<eventId>.json` event command lists (LRU cap 96).
+ - **`DataManager.loadDataFile`:** Intercepts `Troops.json` (served via ES6 `Proxy` from `data/troops/<id>.json`, LRU cap 8) and `CommonEvents.json` (lazy `.list` getters from `data/common_events/<id>.json`, `2 MB` byte-budgeted LRU).
+ - **`DataManager.loadMapData`:** Caches the last 4 parsed `$dataMap` objects and attaches lazy `.list` getters for split `data/map_scripts/<MapXXX>/<eventId>.json` event command lists (`1.5 MB` byte-budgeted LRU).
  - **`DataManager.loadGlobalInfo` & `StorageManager`:** Caches `global.rpgsave` in memory and writes plain UTF-8 JSON saves (instead of `LZString.compressToBase64()`, which exhausts Hermes's HiddenClass/SymbolID table), while transparently decompressing legacy LZString saves on read.
  - **Chunked Streaming Saves (`DataManager.saveGameWithoutRescue` / `JsonEx.stringifyToFile`):** On Vita, saves exceeding ~1.03 MB cause Hermes's `JSONStringifyer` `SmallVector<char16_t>` to double from 2.06 MB to 4.12 MB via `realloc()`, aborting with `LLVM ERROR: out of memory` when `Newlib heap` is fragmented and `ScePhyMemPartGame` has <4 MB free. `JsonEx.stringifyToFile` encodes via `JsonEx._encode`, walks the graph recursively, and flushes 32 KB chunks directly to disk through `__native.writeOpen` / `writeChunk` / `writeClose` (calling `JSON.stringify` only on individual keys/strings), always closing the handle and restoring circular refs/metadata in `finally` so `DataManager.saveGame`'s backup-rescue path stays intact.
  - **Fast `JsonEx`:** Replaces `_encode` / `_decode` / `_cleanMetadata` with allocation-light versions (100% compatible with the MV `.rpgsave` format) that avoid `RegExp`, `Object.keys().forEach()`, and primitive recursion across 3,500+ switches and variables.
 
 ### [memory.js](../src/shim/mv/memory.js)
 
- - **`SceneManager.changeScene`:** Deterministically destroys outgoing `Window` mutable bitmaps (`_windowBackSprite`, `_windowFrameSprite`, `_contents`), unloads unused file-backed CPU pixel buffers via `__native.canvasUnloadCpu()`, trims `ImageCache` LRU (keeping `img/system/` and the 8 most recent tilesets), and runs smart conditional `__native.gc()` (skipped on `Scene_Boot` and lightweight UI/map transitions unless entering `Scene_Battle` or memory exceeds `36 MB` JS / `28–36 MB` Canvases).
+ - **`SceneManager.changeScene`:** Deterministically destroys outgoing `Window` mutable bitmaps (`_windowBackSprite`, `_windowFrameSprite`, `_contents`), unloads unused file-backed CPU pixel buffers via `__native.canvasUnloadCpu()`, trims `ImageCache` LRU (keeping `img/system/` and the 8 most recent tilesets), and runs smart conditional `__native.gc()` (skipped on `Scene_Boot` and lightweight UI/map transitions unless entering `Scene_Battle` or memory exceeds `36 MB` JS / `20 MB` (map) or `28 MB` (UI) Canvases).
  - **GPU `Window._refreshBack`:** Replaces software tiling of `Window.png` backgrounds with a GPU-scaled `Sprite` referencing `this._windowskin` (`0,0,96,96`), eliminating ~10–15 MB of mutable Canvas2D RAM in battle and speeding up menu/battle creation by `10×`.
  - **`ImageCache.limit`:** Capped at `6 MPix`.
  - **`Bitmap` Zero-Duplication Overrides:**

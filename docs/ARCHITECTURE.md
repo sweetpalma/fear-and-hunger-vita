@@ -70,8 +70,6 @@ flowchart TD
     VFS --> Vita
 ```
 
----
-
 ## 3. Component Breakdown
 
 - **[src/native/vita_config.h](../src/native/vita_config.h):**
@@ -135,7 +133,7 @@ Offset toc_offset (Table of Contents):
 
 ### Pre-Decoded LZ4 Textures (`MVT2` & `MVTX` / `.mvtex`)
 
-Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CPUб, making it extremely slow. Script `tools/bundle.py` pre-decodes existing PNG files into LZ4 `.mvtex` files:
+Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CPU, making it extremely slow. Script `tools/bundle.py` pre-decodes existing PNG files into LZ4 `.mvtex` files:
 
 - **`MVT2` (2058 textures — non-`system` folders):** 16-bit `RGB565` (opaque) or `RGBA4444` (transparent), cutting RAM & VRAM usage by **2×**, plus automatic **half-resolution (`0x100`)** downscaling on giant `> 1024 px` sheets (269 textures, **8×** smaller than 32-bit full-res):
 
@@ -171,25 +169,7 @@ Decoding PNG files with `libpng` takes **300–450 ms** on Vita's 444 MHz ARM CP
 
 ### Runtime Configuration
 
-All C++ memory, cache, and threading budgets live in `namespace mv_config` inside [src/native/vita_config.h](../src/native/vita_config.h) so the PS Vita's ~256 MB user RAM budget can be tuned in one place:
-
-| Constant (`mv_config::*`) | Vita Value | Desktop Value | Purpose |
-| :--- | :---: | :---: | :--- |
-| `kVitaNewlibHeapBytes` | `104 MB` | — | `_newlib_heap_size_user` for C++ runtime, Canvas2D, audio, PAK |
-| `kVitaMainThreadStackBytes` | `4 MB` | — | `sceUserMainThreadStackSize` |
-| `kHermesHeapBytes` (`16 × 4 MB`) | `64 MB` | — | Dedicated `HermesHeap` memblock (`68 MB` with 4 MB alignment slack); `init == max` |
-| `kVitaMaxCanvasCpuBytes` | `24 MB` | — | Auto-unloads file-backed CPU pixel buffers in `flush_loaded_images()` above this cap |
-| `kMaxVramBytes` | `18 MB` | `64 MB` | LRU GPU texture cache cap in `Renderer` (leaves headroom for `vitaGL` + battle audio) |
-| `kImageLoaderThreads` / `kImageLoaderStackBytes` | `2` / `256 KB` | `2` / `256 KB` | Async `.mvtex`/`.png` decode worker pool |
-| `kSeCacheMaxTotalBytes` / `kSeCacheMaxEntries` | `2 MB` / `32` | `4 MB` / `48` | Small SE (`<= 256 KB`) in-memory OGG cache |
-| `kAudioStreamBufBytes` | `32 KB` | `64 KB` | Per-stream `FILE*` stdio buffer for streamed BGM/BGS/ME (`> 256 KB`) via `stb_vorbis_open_file_section` |
-| `kAudioStreamRingFrames` / `kAudioStreamStackBytes` | `32768` / `256 KB` | `32768` / `256 KB` | Lock-free SPSC PCM ring buffer (~128 KB / ~743 ms) filled by dedicated background streamer thread |
-| `kStoppedAudioMaxBytes` | `0 B` | `8 MB` | Reclaims stopped large non-streamed audio buffers immediately on Vita |
-| `kAudioBufferSamples` | `2048` | `1024` | SDL audio callback frame size (~46.4 ms on Vita) |
-| `kGcJsHeapLimitMB` | `36 MB` | `36 MB` | Scene-change GC trigger on live JS heap (`__native.memoryConfig()`) |
-| `kGcCanvasMapLimitMB` / `kGcCanvasUiLimitMB` | `20` / `28 MB` | `20` / `28 MB` | Scene-change GC trigger on mutable Canvas2D MB (`map` vs `UI`) |
-| `kImageCacheKeepOthers` / `kImageCacheKeepTilesets` | `16` / `8` | `16` / `8` | Entries retained by `_trimImageCacheLRU()` before GC |
-| `kImageCacheLimitPix` | `6 MPix` | `6 MPix` | `ImageCache.limit` cap in `memory.js` |
+All C++ memory, cache, and threading budgets live in `namespace mv_config` inside [src/native/vita_config.h](../src/native/vita_config.h) so the PS Vita's ~256 MB user RAM budget can be tuned in one place.
 
 ### Deterministic Memory & Resource Management
 
@@ -206,7 +186,7 @@ All C++ memory, cache, and threading budgets live in `namespace mv_config` insid
  - **Batched GPU Sprite Rendering:** Packs `Sprite`, `TilingSprite`, and `_blendColor` passes from `src/shim/core/pixi.js` into a reusable `Float32Array` (15 floats/sprite) and submits them in a single JSI call (`__native.renderSpriteBatch` → `src/native/mv/sprite_renderer.cpp`), merging consecutive same-texture / same-blendMode axis-aligned sprites into one `SDL_RenderGeometry` draw call while preserving exact z-order.
  - **Native Lighting:** Replaces `TerraxLighting` heavy `866×630` software lightmask with a `204×156` GPU render target.
  - **GPU Window Updates:** Replaces software canvas window background tiling with a GPU-scaled rendering, saving ~10–15 MB of Canvas2D RAM in battle.
- - **Pathfinding Fix:** Builds a 1-shot O(1) spatial hash (`_fastOcc`) of non-through events for `Game_Character.findDirectionTo()` / `Game_Map.eventsXyNt()`, caps `Game_Event.searchLimit` at `8`, and adds a brief blocked chase cooldown, eliminating freezes when guards chase the player on 300+ event maps.
+ - **Pathfinding Fix:** Maintains a persistent O(1) spatial hash of non-through events for `Game_Map.eventsXyNt()` / `Game_Character.findDirectionTo()`, caps `Game_Event.searchLimit` at `8`, and adds a brief blocked chase cooldown, eliminating freezes when guards chase the player on 300+ event maps.
  - **Incremental Map Refresh:** Tracks which switches and variables actually changed (using closure-scoped dependency maps so `JsonEx.stringify($gameMap)` never serializes them) and only refreshes dependent events.
  - **Dense Map Event & Sprite Culling:**
    - Short-circuits `YEP_EventChasePlayer` (`updateSelfMovement`/`updateAlert`) on fixed non-chasing events and restores vanilla `Game_CharacterBase.updateMove`.
@@ -217,7 +197,7 @@ All C++ memory, cache, and threading budgets live in `namespace mv_config` insid
    - `global.eval` literal fast-path (`true`/`false`/`null`/`undefined`/numbers) in [env.js](../src/shim/core/env.js) and AOT `YEP_MainMenuManager` `eval()` removal in [tools/js_patch.py](../tools/js_patch.py).
    - `VE_BasicModule` script discovery via `document.currentScript` and `document.getElementsByTagName('script')`.
    - `Archeia_Steamworks`, `OrangeGreenworks`, and `physical_attack_animation` disabled at compile time.
-   - `MrTS_DarkRoomCovers`, `VE_FogAndOverlay`, `FilterController.updateTKMfilters()`, and software menu background Gaussian `Bitmap.blur` disabled on Vita while preserving plugin commands/variables.
+   - `MrTS_DarkRoomCovers`, `FilterController.updateTKMfilters()`, and software menu background Gaussian `Bitmap.blur` disabled on Vita while preserving plugin commands/variables.
    - `YEP_KeyboardConfig` boot-time scan over all 316 common events skipped (~9 s boot speedup).
    - `movies/intro.webm` skipped via `Graphics.playVideo` / `Graphics.isVideoPlaying` stubs.
 

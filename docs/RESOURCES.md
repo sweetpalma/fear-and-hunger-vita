@@ -32,7 +32,7 @@ Total desktop `/www/` size is **~830 MB**:
    - **Notes:** **250,210 event commands** across 221 troops. Split into `data/troops/<id>.json` for on-demand LRU loading (8 cached).
  - **`CommonEvents.json`:**
    - **Raw Size:** 5.75 MB
-   - **Notes:** **111,001 event commands** across 316 common events. Split into `data/common_events/<id>.json` + `CommonEvents_meta.json` (128 cached).
+   - **Notes:** **111,001 event commands** across 316 common events. Split into `data/common_events/<id>.json` + `CommonEvents_meta.json` (`2 MB` byte-budgeted LRU).
  - **`Tilesets.json`:**
    - **Raw Size:** 0.68 MB
    - **Notes:** Loaded at boot.
@@ -94,22 +94,20 @@ What it does:
 
 ### Measured Runtime Footprint on PS Vita
 
- - **Main Thread Stack:** 4 MB (`sceUserMainThreadStackSize`).
- - **Dedicated `HermesHeap` Pool:** **48 MB** (`sceKernelAllocMemBlock`, allocated before `vitaGL`/SDL2; HadesGC init and max both `48 MB`, sized to the pool)
+ - **Main Thread Stack:** 4 MB (`sceUserMainThreadStackSize`, `mv_config::kVitaMainThreadStackBytes`).
+ - **Dedicated `HermesHeap` Pool:** **64 MB** usable / **68 MB** reserved with 4 MB alignment slack (`sceKernelAllocMemBlock`, allocated before `vitaGL`/SDL2; HadesGC init and max both `64 MB`, `mv_config::kHermesHeapBytes`)
    - `Scene_Boot`: ~2.5 MB
    - `Scene_Title`: ~10.3 MB
-   - Dense dungeon maps & combat: **~15–30 MB**
- - **Newlib Heap:** **120 MB** (`_newlib_heap_size_user`) for C++ runtime, mutable `Canvas2D` surfaces, and temporary image decode buffers (immediately evicted from CPU RAM after GPU upload for file-backed textures).
- - **Worker Threads:** 2 async image decode threads × 256 KB stack.
+   - Dense dungeon maps & combat: **~18–39 MB**
+ - **Newlib Heap:** **104 MB** (`_newlib_heap_size_user`, `mv_config::kVitaNewlibHeapBytes`) for C++ runtime, mutable `Canvas2D` surfaces, audio buffers, and temporary image decode buffers (immediately evicted from CPU RAM after GPU upload for file-backed textures; auto-unloaded above `24 MB`).
+ - **Worker Threads:** 2 async image decode threads × 256 KB stack + 1 async OGG audio streamer thread × 256 KB stack.
  - **Image Cache LRU Budget:** 6 MPix (plus deterministic `SceneManager.changeScene` window teardown keeping `img/system/` and 8 recent tilesets).
- - **GPU VRAM Texture Cache Budget:** 24 MB LRU (with OOM eviction retry inside Vita's 128 MB VRAM).
+ - **GPU VRAM Texture Cache Budget:** **18 MB** LRU (`mv_config::kMaxVramBytes`, with OOM eviction retry inside Vita's 128 MB VRAM).
 
 ### Potential Further Optimizations
 
- - **Enable & Stream OGG Audio on Vita:**
-   - Streaming long BGM tracks directly from `stb_vorbis` in the audio callback will avoid decoding full tracks into RAM (saving 10–30 MB per BGM).
  - **Re-encode Large BGM OGGs:**
-   - Re-encoding large tracks to 96–128 kbps mono/stereo would cut game files size even further.
+   - Re-encoding large tracks to 96–128 kbps mono/stereo would cut `game.pak` size even further (runtime audio RAM is already ~0.5–1.3 MB via async PCM ring-buffer streaming in `src/native/audio/audio.cpp`).
  - **Boot Notetag Optimization (`MainLoop tick #0`):**
    - Profiling and caching Yanfly database notetag regex passes at `DataManager.loadDatabase()` could cut initial boot time further.
 

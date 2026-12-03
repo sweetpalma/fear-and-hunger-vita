@@ -3,7 +3,7 @@
 #include <cstddef>
 
 // Centralized runtime memory, cache, and threading budgets (especially for PS Vita's ~256 MB user RAM).
-// Keep docs/ARCHITECTURE.md in sync when tuning these values.
+// Keep docs/ARCHITECTURE.md, docs/HERMES.md, and docs/RESOURCES.md in sync when tuning these values.
 namespace mv_config {
 
 constexpr size_t kKiB = 1024;

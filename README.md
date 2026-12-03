@@ -1,11 +1,11 @@
-# Fear & Hunger — PS Vita Port (Static Hermes AOT)
+# Fear & Hunger (PS Vita Port)
 
 A native build of **Fear & Hunger** (RPG Maker MV v1.4.1) for PS Vita, powered by **Static Hermes** AOT compiler.
 
 ## Installation
 
-- Copy `game.pak` to `ux0:data/funger/`.
 - Download the latest release.
+- Copy `game.pak` to `ux0:data/funger/`.
 - Install `funger.vpk` on your Vita.
 - Enjoy!
 
