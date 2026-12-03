@@ -2,6 +2,13 @@
 
 A native build of **Fear & Hunger** (RPG Maker MV v1.4.1) for PS Vita, powered by **Static Hermes** AOT compiler.
 
+## Features
+
+- **The complete game:** All 169 maps, the complete event database, and all 46 active plugins run as shipped. Nothing was rewritten, simplified, or cut.
+- **Static Recompilation:** The entire RPG Maker MV codebase is compiled to native ARM code instead of running through a browser engine.
+- **Native Rendering:** Hardware-accelerated batched tilemap, sprite, and lighting renderers, paired with a native event interpreter.
+- **Optimized Assets:** Multi-threaded texture decoding, background OGG audio streaming, and a deduplicated compressed single-file `game.pak`.
+
 ## Installation
 
 - Download the latest release.
