@@ -22,7 +22,7 @@ Pull requests and bug reports are highly encouraged! Feel free to open an issue 
 
 ### Docker Compose
 
-Place your legal copy of the game (**Fear and Hunger v1.4.1**) in `data/game/www/`, then run:
+Unpack the legal copy of the game ([Fear & Hunger v1.4.1](https://mirohaver.itch.io/fear-hunger)) into `/data/game/`, then run:
 
 ```bash
 docker compose run --rm bundle # game resources
@@ -37,6 +37,6 @@ docker compose run --rm vita --debug
 
 ## License
 
-The port's own code is distributed under the **GNU General Public License v3.0** ([LICENSE](LICENSE)), with an additional permission allowing it to be combined with the RPGMV runtime, its plugins, and the game's assets ([LICENSE.ADDITION](LICENSE.ADDITION)).
+The port's own code is distributed under the **GNU General Public License v3.0** ([LICENSE](LICENSE)), with an additional permission allowing it to be combined with the RPGMV runtime, its plugins, and the game's assets ([LICENSE.ADDITION](LICENSE.ADDITION)). 
 
 RPG Maker MV and its runtime code are the property of Kadokawa Corporation. Original game code and assets are the property of Miro Haverinen and Happy Paintings. All rights reserved.

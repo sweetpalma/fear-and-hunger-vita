@@ -443,7 +443,20 @@ def main() -> int:
     dst_root = Path(args.dst).resolve()
 
     if not (src_root / "data" / "System.json").is_file():
-        print(f"ERROR: Could not find {src_root / 'data' / 'System.json'}", file=sys.stderr)
+        print(
+            f"ERROR: Fear & Hunger game files not found ({src_root / 'data' / 'System.json'}).\n"
+            "To prepare the game files:\n"
+            "  1. Obtain a legal copy of Fear & Hunger (v1.4.1).\n"
+            "  2. Unpack it into data/game/ so the 'www' directory sits at:\n"
+            "       data/game/www/\n"
+            "         ├── audio/\n"
+            "         ├── data/System.json\n"
+            "         ├── img/\n"
+            "         └── js/\n"
+            "     (On macOS .app builds, copy Game.app/Contents/Resources/app.nw/ to data/game/www/.)\n"
+            "  3. Re-run: docker compose run --rm bundle",
+            file=sys.stderr,
+        )
         return 1
 
     with open(src_root / "data" / "System.json", "r", encoding="utf-8") as f:
