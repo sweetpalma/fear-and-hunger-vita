@@ -876,8 +876,11 @@ std::vector<jsi::Object> GameInterpreter::collect_battlers(ExecCtx& ctx, int p1,
 
 void GameInterpreter::setup_choices(ExecCtx& ctx, const jsi::Object& params) {
 	// Delegate to interp.setupChoices so DreamX_ChoiceHelp / HIME_LargeChoices work.
+	// Sync _index as well as _indent: HIME_LargeChoices reads this._list[this._index]!
+	ctx.interp.setProperty(ctx.rt, "_index", jsi::Value(ctx.index));
 	ctx.interp.setProperty(ctx.rt, "_indent", jsi::Value(ctx.indent));
 	call_method(ctx.rt, ctx.interp, "setupChoices", jsi::Value(ctx.rt, params));
+	ctx.index = to_i32(ctx.rt, ctx.interp.getProperty(ctx.rt, "_index"), ctx.index);
 }
 
 void GameInterpreter::setup_num_input(ExecCtx& ctx, const jsi::Object& params) {
