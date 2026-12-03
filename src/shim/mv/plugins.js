@@ -233,7 +233,10 @@
 			'DataManager.processKeyConfigCommentTags',
 			'Scene_Map.prototype.createDarkCover',
 			'Scene_Map.prototype.updateTKMfilters',
-			'Scene_Battle.prototype.updateTKMfilters'
+			'Scene_Battle.prototype.updateTKMfilters',
+			'Yanfly.Param.OptionsCategories',
+			'Window_Options.prototype.addKeyConfigCommand',
+			'Window_Options.prototype.addTKMFilterOptions'
 		]
 	}, function () {
 		// Skip PC-only YEP_KeyboardConfig scan over all 316 lazy common events at boot (~9s speedup on Vita)
@@ -250,5 +253,25 @@
 		}
 		if (typeof global.Scene_Battle === 'function' && global.Scene_Battle.prototype.updateTKMfilters) {
 			global.Scene_Battle.prototype.updateTKMfilters = function() {};
+		}
+		// Hide Keyboard Config and Filter Effects from Settings (YEP_OptionsCore + vanilla Window_Options)
+		if (typeof global.Yanfly !== 'undefined' && global.Yanfly.Param && Array.isArray(global.Yanfly.Param.OptionsCategories)) {
+			var _hiddenOptSymbols = { keyConfig: true, filterEffects: true, TKMFilterEnabledAll: true };
+			var _cats = global.Yanfly.Param.OptionsCategories;
+			for (var ci = 0; ci < _cats.length; ci++) {
+				var _list = _cats[ci] && _cats[ci].OptionsList;
+				if (!Array.isArray(_list)) continue;
+				_cats[ci].OptionsList = _list.filter(function(opt) {
+					return !(opt && _hiddenOptSymbols[opt.Symbol]);
+				});
+			}
+		}
+		if (typeof global.Window_Options === 'function') {
+			if (global.Window_Options.prototype.addKeyConfigCommand) {
+				global.Window_Options.prototype.addKeyConfigCommand = function() {};
+			}
+			if (global.Window_Options.prototype.addTKMFilterOptions) {
+				global.Window_Options.prototype.addTKMFilterOptions = function() {};
+			}
 		}
 	});
