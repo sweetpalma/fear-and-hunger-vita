@@ -74,6 +74,7 @@ private:
 		bool playing = false;
 		bool loop = false;
 		uint64_t played_frames = 0;
+		uint64_t total_frames = 0;
 		uint64_t last_used_seq = 0;
 		float volume = 1.0f;
 		float pitch = 1.0f;
@@ -95,6 +96,7 @@ private:
 	                              StreamState& st,
 	                              int& out_channels,
 	                              int& out_sample_rate,
+	                              uint64_t& out_total_frames,
 	                              int& out_err);
 	void stream_loop();
 	void mix(int16_t* out, int frames);
@@ -119,4 +121,5 @@ private:
 	std::mutex stream_cv_mu_;
 	std::condition_variable stream_cv_;
 	std::atomic<bool> stream_running_{false};
+	std::atomic<bool> stream_wake_{false};
 };

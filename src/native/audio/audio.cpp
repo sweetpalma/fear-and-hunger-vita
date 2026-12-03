@@ -11,6 +11,10 @@
 #include <new>
 #include <unordered_set>
 
+#ifdef PLATFORM_VITA
+#include <psp2/kernel/threadmgr.h>
+#endif
+
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
 
@@ -188,11 +192,17 @@ void* AudioEngine::stream_trampoline(void* arg) {
 }
 
 void AudioEngine::stream_loop() {
+#ifdef PLATFORM_VITA
+	// Boost above default pthread / ImageLoader priority (0xA0), below SDL audio out (0x40),
+	// so scene-transition SD/CPU bursts don't starve the BGM PCM ring buffer.
+	sceKernelChangeThreadPriority(0, 0x60);
+#endif
 	constexpr size_t kChunkFrames = 2048;
 	std::vector<int16_t> tmp(kChunkFrames * 2);
 	std::vector<std::shared_ptr<StreamState>> active_streams;
 
 	while (stream_running_.load(std::memory_order_acquire)) {
+		stream_wake_.store(false, std::memory_order_relaxed);
 		active_streams.clear();
 		{
 			std::lock_guard<std::mutex> lock(mu_);
@@ -234,7 +244,8 @@ void AudioEngine::stream_loop() {
 		if (!did_work && stream_running_.load(std::memory_order_acquire)) {
 			std::unique_lock<std::mutex> lk(stream_cv_mu_);
 			stream_cv_.wait_for(lk, std::chrono::milliseconds(15), [this]() {
-				return !stream_running_.load(std::memory_order_acquire);
+				return !stream_running_.load(std::memory_order_acquire) ||
+					   stream_wake_.load(std::memory_order_acquire);
 			});
 		}
 	}
@@ -256,9 +267,11 @@ bool AudioEngine::open_stream_state(const platform::FileSlice& slice,
                                     StreamState& st,
                                     int& out_channels,
                                     int& out_sample_rate,
+                                    uint64_t& out_total_frames,
                                     int& out_err) {
 	out_channels = 2;
 	out_sample_rate = 44100;
+	out_total_frames = 0;
 	out_err = 0;
 
 	if (slice.path.empty() || slice.size == 0) return false;
@@ -288,6 +301,7 @@ bool AudioEngine::open_stream_state(const platform::FileSlice& slice,
 	stb_vorbis_info info = stb_vorbis_get_info(v);
 	out_channels = info.channels > 0 ? info.channels : 2;
 	out_sample_rate = info.sample_rate > 0 ? static_cast<int>(info.sample_rate) : 44100;
+	out_total_frames = static_cast<uint64_t>(stb_vorbis_stream_length_in_samples(v));
 
 	st.pcm_ring = std::make_unique<int16_t[]>(kAudioStreamRingFrames * 2);
 	st.ring_cap = kAudioStreamRingFrames;
@@ -397,8 +411,9 @@ int AudioEngine::load(const std::string& full_path) {
 				auto st = std::make_shared<StreamState>();
 				int ch = 2;
 				int sr = 44100;
+				uint64_t total_frames = 0;
 				int err = 0;
-				if (!open_stream_state(slice, *st, ch, sr, err)) {
+				if (!open_stream_state(slice, *st, ch, sr, total_frames, err)) {
 					platform::log_error("stb_vorbis_open_file_section failed (%d) for %s", err, full_path.c_str());
 					return 0;
 				}
@@ -408,6 +423,7 @@ int AudioEngine::load(const std::string& full_path) {
 				s->stream = std::move(st);
 				s->channels = ch;
 				s->sample_rate = sr;
+				s->total_frames = total_frames;
 
 				int id = 0;
 				{
@@ -490,6 +506,7 @@ bool AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 	platform::FileSlice slice;
 	bool is_streamed = false;
 	int sample_rate = 44100;
+	uint64_t total_frames = 0;
 
 	{
 		std::lock_guard<std::mutex> lock(mu_);
@@ -522,6 +539,7 @@ bool AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 		st = s.stream;
 		slice = s.stream_slice;
 		sample_rate = s.sample_rate;
+		total_frames = s.total_frames;
 	}
 
 	// Reopen stream outside mu_ if it was closed on stop()
@@ -529,13 +547,15 @@ bool AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 		auto fresh = std::make_shared<StreamState>();
 		int ch = 2;
 		int sr = 44100;
+		uint64_t tf = 0;
 		int err = 0;
-		if (!open_stream_state(slice, *fresh, ch, sr, err)) {
+		if (!open_stream_state(slice, *fresh, ch, sr, tf, err)) {
 			platform::log_error("AudioEngine::play reopen stream failed (%d)", err);
 			return false;
 		}
 		st = std::move(fresh);
 		sample_rate = sr;
+		total_frames = tf;
 	}
 
 	uint64_t start_frames = 0;
@@ -549,17 +569,25 @@ bool AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 		st->read_pos.store(0, std::memory_order_relaxed);
 		st->write_pos.store(0, std::memory_order_relaxed);
 		if (offset_sec > 0.01f) {
-			unsigned int target = static_cast<unsigned int>(offset_sec * sample_rate);
-			stb_vorbis_seek(st->vorbis, target);
-			start_frames = target;
+			uint64_t target = static_cast<uint64_t>(offset_sec * sample_rate);
+			if (loop && total_frames > 0) {
+				target %= total_frames;
+			}
+			if (target > 0 && stb_vorbis_seek(st->vorbis, static_cast<unsigned int>(target))) {
+				start_frames = target;
+			} else {
+				stb_vorbis_seek_start(st->vorbis);
+				start_frames = 0;
+			}
 		} else {
 			stb_vorbis_seek_start(st->vorbis);
 			start_frames = 0;
 		}
-		// Pre-fill ~93 ms (4096 frames) synchronously so playback starts with zero initial silence
+		// Pre-fill ~370 ms (16384 frames = half the ring) synchronously so playback rides
+		// through post-battle Scene_Map ImageLoader + GC bursts without underrunning.
 		constexpr size_t kPrefillChunk = 2048;
 		int16_t prefill_tmp[kPrefillChunk * 2];
-		st->decode_into_ring_locked(4096, prefill_tmp, kPrefillChunk);
+		st->decode_into_ring_locked(16384, prefill_tmp, kPrefillChunk);
 		st->active.store(true, std::memory_order_release);
 	}
 
@@ -573,6 +601,7 @@ bool AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 		auto& s = *it->second;
 		s.stream = st;
 		s.sample_rate = sample_rate;
+		s.total_frames = total_frames;
 		s.loop = loop;
 		s.volume = std::max(0.0f, std::min(2.0f, volume));
 		s.pitch = std::max(0.25f, std::min(4.0f, pitch));
@@ -583,6 +612,7 @@ bool AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 		s.last_used_seq = seq_++;
 		s.playing = true;
 	}
+	stream_wake_.store(true, std::memory_order_release);
 	stream_cv_.notify_one();
 	return true;
 }
@@ -716,6 +746,9 @@ void AudioEngine::mix(int16_t* out, int frames) {
 					bool reached_eof = false;
 					int got = s.stream->read_pcm(dst, want_frames, reached_eof);
 					s.played_frames += static_cast<uint64_t>(got);
+					if (s.loop && s.total_frames > 0 && s.played_frames >= s.total_frames) {
+						s.played_frames %= s.total_frames;
+					}
 					if (got == 0 && reached_eof) {
 						s.playing = false;
 						s.stream->active.store(false, std::memory_order_relaxed);
@@ -829,6 +862,7 @@ void AudioEngine::mix(int16_t* out, int frames) {
 	}
 
 	if (wake_streamer) {
+		stream_wake_.store(true, std::memory_order_release);
 		stream_cv_.notify_one();
 	}
 }
