@@ -59,7 +59,7 @@
 		uncappedCommonEvents: [88], // common events that ignore the budget (e.g. for input)
 
 		// frame capping
-		frameCap: 30,               // applied to every scene; 0 = runtime default (60)
+		frameCap: 60,               // applied to every scene; 0 = runtime default (60)
 
 		// diagnostics
 		verifyOccupancy: false,     // cross-check the eventsXyNt hash against a full scan (slow)

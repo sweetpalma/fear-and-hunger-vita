@@ -207,6 +207,7 @@
 		// some do it per instance, so resolving a code -> function table up front would go
 		// stale. Caching only the name keeps all of that working.
 		if (typeof global.Game_Interpreter !== 'function') return;
+		if (MV.flags.nativeInterpreter && typeof __native.interpRun === 'function') return;
 
 		var _cmdNames = [];
 
@@ -270,6 +271,7 @@
 		]
 	}, function () {
 		if (typeof global.Game_Interpreter !== 'function') return;
+		if (MV.flags.nativeInterpreter && typeof __native.interpRun === 'function') return;
 		if (typeof __native.interpRun !== 'function') return;
 
 		// Commands overridden by Fear & Hunger plugins (YEP_MessageCore: 101,
@@ -328,8 +330,10 @@
 		if (typeof global.Game_Switches === 'function') {
 			var _swSet = global.Game_Switches.prototype.setValue;
 			global.Game_Switches.prototype.setValue = function(id, value) {
+				var b = !!value;
+				if (this._data && !!this._data[id] === b) return;
 				_swSet.call(this, id, value);
-				__native.interpSetSwitch(id | 0, !!value);
+				if (id > 0) __native.interpSetSwitch(id | 0, b);
 			};
 			var _swClr = global.Game_Switches.prototype.clear;
 			global.Game_Switches.prototype.clear = function() {
@@ -340,8 +344,10 @@
 		if (typeof global.Game_Variables === 'function') {
 			var _varSet = global.Game_Variables.prototype.setValue;
 			global.Game_Variables.prototype.setValue = function(id, value) {
+				var v = typeof value === 'number' ? Math.floor(value) : value;
+				if (this._data && this._data[id] === v) return;
 				_varSet.call(this, id, value);
-				__native.interpSetVar(id | 0, typeof value === 'number' ? Math.floor(value) : value);
+				if (id > 0) __native.interpSetVar(id | 0, v);
 			};
 			var _varClr = global.Game_Variables.prototype.clear;
 			global.Game_Variables.prototype.clear = function() {
@@ -352,9 +358,11 @@
 		if (typeof global.Game_SelfSwitches === 'function') {
 			var _ssSet = global.Game_SelfSwitches.prototype.setValue;
 			global.Game_SelfSwitches.prototype.setValue = function(key, value) {
+				var b = !!value;
+				if (this._data && !!this._data[key] === b) return;
 				_ssSet.call(this, key, value);
 				if (Array.isArray(key) && key.length >= 3) {
-					__native.interpSetSelfSwitch(key[0] | 0, key[1] | 0, String(key[2]), !!value);
+					__native.interpSetSelfSwitch(key[0] | 0, key[1] | 0, String(key[2]), b);
 				}
 			};
 			var _ssClr = global.Game_SelfSwitches.prototype.clear;
@@ -437,7 +445,8 @@
 			'Game_CharacterBase.prototype.requestAnimation',
 			'Game_Character.prototype.requestBalloon',
 			// owned by 'gameplay.map-refresh'; decorated here to detect real state changes
-			'Game_Switches.prototype.setValue'
+			'Game_Switches.prototype.setValue',
+			'Game_SelfSwitches.prototype.setValue'
 		],
 		patches: [
 			'Game_Map.prototype.events',
@@ -452,7 +461,6 @@
 			'Game_CharacterBase.prototype.moveStraight',
 			'Game_CharacterBase.prototype.moveDiagonally',
 			'Game_CharacterBase.prototype.setStepAnime',
-			'Game_SelfSwitches.prototype.setValue',
 			'Game_Battler.prototype.addState',
 			'Game_Battler.prototype.removeState'
 		]

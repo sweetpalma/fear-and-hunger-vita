@@ -126,7 +126,7 @@
 
 	// --- Navigator & Location ---
 	global.navigator = {
-		userAgent: 'Mozilla/5.0 (PlayStation Vita; QuickJS-RPGMV)',
+		userAgent: 'Mozilla/5.0 (PlayStation Vita; StaticHermes-RPGMV)',
 		getGamepads: function() { return []; }
 	};
 	global.location = {

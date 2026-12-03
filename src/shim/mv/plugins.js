@@ -232,8 +232,6 @@
 		patches: [
 			'DataManager.processKeyConfigCommentTags',
 			'Scene_Map.prototype.createDarkCover',
-			'Spriteset_Map.prototype.createFogs',
-			'Spriteset_Map.prototype.updateFogs',
 			'Scene_Map.prototype.updateTKMfilters',
 			'Scene_Battle.prototype.updateTKMfilters'
 		]
@@ -245,11 +243,6 @@
 		// Disable MrTS_DarkRoomCovers (320 extra sprites per Scene_Map) for Vita performance
 		if (typeof global.Scene_Map === 'function' && global.Scene_Map.prototype.createDarkCover) {
 			global.Scene_Map.prototype.createDarkCover = function() {};
-		}
-		// Disable VE_FogAndOverlay (Map074 draws 3 full-screen additive scrolling fog layers = ~11ms/frame)
-		if (typeof global.Spriteset_Map === 'function' && global.Spriteset_Map.prototype.createFogs) {
-			global.Spriteset_Map.prototype.createFogs = function() { this._fogs = []; };
-			global.Spriteset_Map.prototype.updateFogs = function() {};
 		}
 
 		// Disable FilterController per-frame WebGL filter updates (native 2D renderer skips WebGL filters)

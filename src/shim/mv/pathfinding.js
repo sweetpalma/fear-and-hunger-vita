@@ -17,7 +17,6 @@
 		],
 		patches: [
 			'Game_Map.prototype.eventsXyNt',
-			'Game_Character.prototype.findDirectionTo',
 			'Game_Event.prototype.searchLimit',
 			'Game_Event.prototype.updateChaseMovement',
 			'Game_CharacterBase.prototype.setPosition',
@@ -161,13 +160,6 @@
 				};
 				console.log('MV: occupancy hash verification enabled (slow)');
 			}
-
-			var _origFindDir = global.Game_Character.prototype.findDirectionTo;
-			global.Game_Character.prototype.findDirectionTo = function(goalX, goalY) {
-				// The hash is now live, so A* needs no snapshot: it only reads positions.
-				if (global.$gameMap) _occEnsure(global.$gameMap);
-				return _origFindDir.call(this, goalX, goalY);
-			};
 
 			if (typeof global.Game_Event === 'function') {
 				global.Game_Event.prototype.searchLimit = function() {

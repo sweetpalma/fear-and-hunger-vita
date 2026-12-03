@@ -368,7 +368,7 @@
 					var c = ch[i];
 					if (!c) continue;
 					// Skip off-screen Sprite_Characters at the loop level (avoids ~100+ JS calls/f).
-					if (c._fhOffScreen && _hasFc && c._character &&
+					if (c._mvOffScreen && _hasFc && c._character &&
 						((c._character._eventId + fc) & 3) !== 0) {
 						continue;
 					}
