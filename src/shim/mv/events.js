@@ -541,10 +541,15 @@
 
 			// --- Common events: a shared per-frame command budget ---
 			// Game_Interpreter.update() runs `while (isRunning())` and only stops at a wait, a
-			// scene change, or checkFreeze()'s 100,000-command ceiling. Fear & Hunger's parallel
-			// common events have no waits, so one update executes the entire list and restarts:
-			// CE#41 is 2,130 commands (~28 ms) and the outfit-change family (CE#39/41/42/43/44/
-			// 50/65, all gated on switch 79) is ~12,000 commands, so they are all live at once.
+			// scene change, or checkFreeze()'s 100,000-command ceiling. The outfit-change family
+			// (CE#39/41/42/43/44/50/65, all gated on switch 79, ~12,400 commands and all live at
+			// once) only waits at the very ends of its lists -- `Wait 1` at index 0 and `Wait 5`
+			// as the penultimate command -- so one update executes an entire list and restarts:
+			// CE#41 is 2,130 commands (~28 ms).
+			//
+			// Those two waits are the whole list's pacing and nothing else interrupts the pass,
+			// but ~20 other parallel common events are mostly *made* of waits (see _ageCeWaits
+			// below), so skipping an update is not free for them the way it is here.
 			//
 			// Rate-throttling them to 1/16 kept the average tolerable but turned the cost into a
 			// ~28 ms hitch every 16 frames. Instead, run every common event every frame but stop
@@ -723,16 +728,60 @@
 				return pct;
 			};
 
+			// --- Wait aging: every live common event ages its wait once per frame ---
+			// _waitCount is decremented once per *update call*, not once per frame (vanilla
+			// updateWaitCount, and interpreter.cpp's equivalent at the top of interpRun). Both
+			// schedulers below update a common event on only a fraction of frames, so without
+			// this pass a `Wait N` command takes N update calls rather than N frames and every
+			// frame-timed common event runs slow by exactly the fraction of frames it is skipped.
+			//
+			// That is the game's whole clock: CE#148 TIMER (Wait 60 -> var 155 seconds, carried
+			// into 156/157), the 14 HUNGER_of_* events (Wait 400/800), CE#304 Miasma_check
+			// (Wait 900), CE#288 TORCH_TIMER, CE#107 Small_PARANOIA, CE#140 PANOPHOBIA and
+			// CE#223 God_prayers. Same bug the parallel *map* event path already compensates
+			// for in updateEvents below ('Keep Wait N commands ticking at real 1:1 frame rate').
+			//
+			// Ageing is independent of the budget: it is a property read per common event, costs
+			// no interpreter time, and must still happen on frames where the budget is exhausted
+			// or zero. A common event that consumed a wait here does NOT execute commands on the
+			// same frame -- vanilla's updateWaitCount returns true and breaks out of the update
+			// loop -- and the interpreter decrements the wait itself on the frame the Wait
+			// command runs, so double-counting either way would make waits finish a frame early.
+			// _ceWaited records which ones aged so the schedulers below can skip exactly those.
+			//
+			// Scratch array rather than a flag on the interpreter: $gameMap._commonEvents (and
+			// so each _interpreter) goes through JsonEx into every save.
+			var _ceWaited = [];
+
+			function _ageCeWaits(ces, uncap, nCe) {
+				for (var i = 0; i < nCe; i++) {
+					_ceWaited[i] = 0;
+					var ce = ces[i];
+					var interp = ce._interpreter;
+					// Uncapped common events already update every frame and age their own wait.
+					if (!interp || uncap[ce._commonEventId]) continue;
+					var w = interp._waitCount;
+					if (w > 0) {
+						interp._waitCount = w - 1;
+						_ceWaited[i] = 1;
+					}
+				}
+			}
+
 			var _capCe = !!MV.config.capCommonEvents;
 			function _updateCommonEvents(ces) {
 				var nCe = ces.length;
 				if (nCe === 0) return;
 				var uncap = _uncapped();
+				_ageCeWaits(ces, uncap, nCe);
 				if (!_capCe) {
 					// Previous behaviour: the uncapped list at full rate, everything else at 1/16.
 					for (var j = 0; j < nCe; j++) {
 						var c0 = ces[j];
-						if (uncap[c0._commonEventId] || ((j + _vitaEvtFrame) & 15) === 0) _updCe(c0);
+						if (uncap[c0._commonEventId]) { _updCe(c0); continue; }
+						// Waits aged at 1:1 above; only command execution stays at 1/16.
+						if (_ceWaited[j]) continue;
+						if (((j + _vitaEvtFrame) & 15) === 0) _updCe(c0);
 					}
 					return;
 				}
@@ -795,6 +844,11 @@
 					var idx = (start + k) % nCe;
 					var ce = ces[idx];
 					if (uncap[ce._commonEventId] || !ce._interpreter) continue;
+					// Aged its wait this frame (above): vanilla breaks out of the update loop
+					// without executing, and running it here would spend the wait twice. Also
+					// keeps the budget for common events that actually have commands to run,
+					// instead of spending round-robin turns on ones that only decrement.
+					if (_ceWaited[idx]) continue;
 					var used = _ceRunProf(ce, deadline);
 					if (used > 0 && ce._interpreter.isRunning()) {
 						// Cut off part-way: come back to this one before any other.
