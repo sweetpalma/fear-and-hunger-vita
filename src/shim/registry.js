@@ -38,6 +38,7 @@
 		gpuLighting: true,          // native lightmap instead of TerraxLighting
 		pluginDisables: true,       // skip heavy PC-only plugin work
 		lazyCharacterSprites: true, // no Sprite_Character for events without a graphic
+		playerDashControl: true,    // dash setting, Square dashes, L/R act as Shift (coin, bow)
 
 		// approximations (common event capping)
 		capCommonEvents: true,      // shared per-frame time budget instead of 1/16 rate

@@ -23,6 +23,7 @@
 		{ "file": "mv/events.js", "tags": ["mv"], "role": "incremental map refresh, interpreter dispatch, event/CE pipeline" },
 		{ "file": "mv/pathfinding.js", "tags": ["mv"], "role": "O(1) event occupancy hash and searchLimit cap" },
 		{ "file": "mv/plugins.js", "tags": ["mv"], "role": "third-party plugin tweaks (TerraxLighting, Yanfly, MrTS, VE, FilterController)" },
+		{ "file": "mv/dash.js", "tags": ["mv"], "role": "Always Dash option, Square dashes, L/R alias Shift (must follow mv/plugins.js option filter)" },
 		{ "file": "debug.js", "tags": ["debug"], "role": "profilers and debug shortcuts (loads last: wraps the above)" }
 	]
 }
