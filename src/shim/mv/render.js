@@ -403,6 +403,56 @@
 	});
 
 	MV.patch({
+		id: 'render.screen-tone',
+		phase: 'onload',
+		requires: ['Spriteset_Base', 'ScreenSprite', 'Game_Screen'],
+		configFlag: 'screenTone',
+		kind: 'approximation',
+		patches: [
+			'Spriteset_Base.prototype.createToneChanger',
+			'Spriteset_Base.prototype.updateToneChanger'
+		]
+	}, function () {
+		// ToneSprite needs 'saturation'/'lighter'/'difference' composite ops the native
+		// renderer lacks, so command 223 drew nothing. Approximated with a ScreenSprite:
+		// alpha blend, so no per-channel add/subtract and no tone[3] desaturation.
+		var SB = global.Spriteset_Base.prototype;
+
+		// Child order matches vanilla ToneSprite, so pictures and weather stay untinted.
+		SB.createToneChanger = function() {
+			this._mvToneSprite = new global.ScreenSprite();
+			this._mvToneSprite.opacity = 0;
+			this.addChild(this._mvToneSprite);
+		};
+
+		SB.updateToneChanger = function() {
+			var tone = global.$gameScreen.tone();
+			var cur = this._tone;
+			if (cur && cur[0] === tone[0] && cur[1] === tone[1] &&
+				cur[2] === tone[2] && cur[3] === tone[3]) return;
+			this._tone = tone.slice();
+			var s = this._mvToneSprite;
+			if (!s) return;
+			var r = tone[0], g = tone[1], b = tone[2];
+			var neg = Math.max(0, -r, -g, -b);
+			var pos = Math.max(0, r, g, b);
+			if (neg >= pos && neg > 0) {
+				s.setColor(0, 0, 0);
+				s.opacity = neg;
+			} else if (pos > 0) {
+				// Dominant channel to 255; opacity carries strength.
+				var k = 255 / pos;
+				s.setColor(Math.round(Math.max(0, r) * k),
+					Math.round(Math.max(0, g) * k),
+					Math.round(Math.max(0, b) * k));
+				s.opacity = pos;
+			} else {
+				s.opacity = 0;
+			}
+		};
+	});
+
+	MV.patch({
 		id: 'render.defer-image-swap',
 		phase: 'onload',
 		requires: ['Sprite'],
@@ -413,17 +463,13 @@
 			'Sprite_Character.prototype.updateBitmap'
 		]
 	}, function () {
-		// A sprite handed a bitmap that is still decoding draws nothing, so a 322 Change Actor
-		// Images swap (limb loss) blanks the character for the frames ImageLoader needs. Hold
-		// the old bitmap until the new one is ready.
+		// A sprite assigned a still-decoding bitmap draws nothing, so a 322 image swap blanks
+		// the character for a few frames. Hold the old bitmap until the new one is ready.
 		var SWAP_WAIT_LIMIT = 120;   // frames before giving up and showing whatever we have
 
-		// Sprite_Character commits _characterIndex/_isBigCharacter together with the bitmap, so
-		// the whole commit is deferred: holding the old sheet while using the new indices would
-		// sample the wrong cell.
+		// Defers the whole commit, not just the bitmap: the old sheet with a new
+		// _characterIndex would sample the wrong cell. Hence _mvOwnDefer below.
 		if (typeof global.Sprite_Character === 'function') {
-			// Opts out of the generic setter below: this class defers as a whole, and letting
-			// the setter defer again would commit the new index against the old sheet.
 			global.Sprite_Character.prototype._mvOwnDefer = true;
 			global.Sprite_Character.prototype.updateBitmap = function() {
 				if (!this.isImageChanged()) return;
@@ -446,12 +492,8 @@
 			};
 		}
 
-		// Everything else swaps through the bitmap setter: Sprite_Actor's _mainSprite (battle
-		// dismemberment), Sprite_Enemy, Sprite_Picture. Intercepted here rather than in their
-		// updateBitmap because YEP_BattleEngineCore captured the vanilla
-		// Sprite_Actor.updateBitmap by reference, so wrapping cannot reach the assignment.
-		// Their updateFrame reads the displayed bitmap's own size, so a held bitmap stays
-		// self-consistent.
+		// Battler/enemy/picture swaps are caught in the setter, not their updateBitmap:
+		// YEP_BattleEngineCore captured vanilla Sprite_Actor.updateBitmap by reference.
 		var desc = Object.getOwnPropertyDescriptor(global.Sprite.prototype, 'bitmap');
 		if (desc && typeof desc.get === 'function' && typeof desc.set === 'function') {
 			var _origGet = desc.get, _origSet = desc.set;

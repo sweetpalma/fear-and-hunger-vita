@@ -40,6 +40,7 @@
 		lazyCharacterSprites: true, // no Sprite_Character for events without a graphic
 		playerDashControl: true,    // dash setting, Square dashes, L/R act as Shift (coin, bow)
 		deferImageSwap: true,       // hold the old sprite until the new bitmap finishes decoding
+		screenTone: true,           // approximate command 223 screen tone (blindness, washes)
 
 		// approximations (common event capping)
 		capCommonEvents: true,      // shared per-frame time budget instead of 1/16 rate
