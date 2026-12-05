@@ -227,10 +227,10 @@ All C++ memory, cache, and threading budgets live in `namespace mv_config` insid
   - **RPG Maker MV Action:** Menu
 - **Square (□):**
   - **Desktop Key:** `Shift`
-  - **RPG Maker MV Action:** Dash
+  - **RPG Maker MV Action:** Dash.
 - **L / R:**
   - **Desktop Key:** `PageUp` / `PageDown`
-  - **RPG Maker MV Action:** Page Up / Page Down
+  - **RPG Maker MV Action:** Page Up / Page Down / Shift Button.
 - **Select:**
   - **Desktop Key:** `F5`
   - **RPG Maker MV Action:** Quick-Save Screen (Debug)

@@ -51,6 +51,8 @@ Within a phase, patches run in registration order, which is manifest order. Each
  - **[mv/plugins.js](../src/shim/mv/plugins.js):**
    - **Role:** Third-party plugin tweaks and replacements: `TerraxLighting` GPU lightmap + clean `updateMove`, `YEP_EventChasePlayer` short-circuit, and heavy/PC-only disables (`YEP_KeyboardConfig`, `MrTS_DarkRoomCovers`, `VE_FogAndOverlay`, `FilterController`).
    - **Key Native Bridges (`__native.*`):** `renderLightmap`
+ - **[mv/dash.js](../src/shim/mv/dash.js):**
+   - **Role:** Player-controlled dashing (Always Dash option in *Settings → Controls*, Square dashes) and L / R as a second `Shift` for the game's own button checks. Loads after `mv/plugins.js`, whose options filter would otherwise drop the new entry.
  - **[debug.js](../src/shim/debug.js):**
    - **Role:** Boot/scene/map profilers and the save-screen shortcut. Loads last so its wrappers sit on top of the patches above.
    - **Key Native Bridges (`__native.*`):** `now`, `memUsageMB`, `canvasStats`
