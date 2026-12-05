@@ -37,6 +37,6 @@ docker compose run --rm vita --debug
 
 ## License
 
-The port's own code is distributed under the **GNU General Public License v3.0** ([LICENSE](LICENSE)), with an additional permission allowing it to be combined with the RPGMV runtime, its plugins, and the game's assets ([LICENSE.ADDITION](LICENSE.ADDITION)). 
+The port's own code is distributed under the **GNU General Public License v3.0** ([LICENSE](LICENSE)), with an additional permission allowing it to be combined with the RPGMV runtime, its plugins, and the game's assets ([LICENSE.ADDITION](LICENSE.ADDITION)).
 
-RPG Maker MV and its runtime code are the property of Kadokawa Corporation. Original game code and assets are the property of Miro Haverinen and Happy Paintings. All rights reserved.
+This is an unofficial, non commercial fan port. It is not affiliated with, authorized by, or endorsed by Miro Haverinen, Happy Paintings, Gotcha Gotcha Games, Kadokawa Corporation, or Sony Interactive Entertainment.

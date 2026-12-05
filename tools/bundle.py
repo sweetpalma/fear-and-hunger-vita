@@ -51,6 +51,57 @@ MVTEX_FOLDERS = {
 
 RPGMV_HEADER_LEN = 16
 
+# SHA-256 of the small, version-identifying files in a www/ tree. Checked before anything is
+# read out of the source copy, so an unsupported release fails here instead of on hardware.
+KNOWN_RELEASES = {
+    "Fear & Hunger v1.4.1": {
+        "data/System.json":   "0f874757e2a976c628b3a8c8d42132503ece94b71a3fc67d70ecb2b57c066fb8",
+        "data/MapInfos.json": "07b59fa36d24836bf040e5dc157f8c3ee161b9e177eece96a8f44d78fa66fa1d",
+        "data/Actors.json":   "404fd5dc519a860a4587805fa2b151f4a7d03105a5ca7d762d051a7ada56fef1",
+        "js/plugins.js":      "08393b363559e1b8ce32e634c8a02e5978f3fa7901f48848b2bd86f446da1905",
+        "js/rpg_core.js":     "46c3fd988480bf4644fa2c69dfd1bfe7ac09a9c6dc9583cffa834d9b56f2f65b",
+        "js/rpg_objects.js":  "0d34d6d0a9a51b7bc598cddff1ed766cf669b68934b2ef4a511884888ad6bc9c",
+        "js/rpg_managers.js": "a8e44210dcbd98b967967b2d2248d36123a49b6c79a40c39947497650d27981b",
+    },
+}
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_game_version(src_root: Path):
+    """Returns (label, []) on an exact match, else (None, lines) describing the closest release."""
+    closest_label, closest_diff, closest_lines = None, None, []
+
+    for label, expected in KNOWN_RELEASES.items():
+        actual = {}
+        for rel in expected:
+            path = src_root / rel
+            actual[rel] = sha256_file(path) if path.is_file() else None
+
+        diff = [rel for rel, want in expected.items() if actual[rel] != want]
+        if not diff:
+            return label, []
+
+        if closest_diff is None or len(diff) < len(closest_diff):
+            closest_label, closest_diff = label, diff
+            closest_lines = [
+                f"    {rel}: {'missing' if actual[rel] is None else actual[rel][:16] + '...'}"
+                f" (expected {expected[rel][:16]}...)"
+                for rel in diff
+            ]
+
+    summary = (
+        f"  Closest match is {closest_label} "
+        f"({len(closest_diff)} of {len(KNOWN_RELEASES[closest_label])} checked files differ):"
+    )
+    return None, [summary, *closest_lines]
+
 
 def decrypt_rpgmv_bytes(raw: bytes, key_bytes: bytes) -> bytes:
     if len(raw) < RPGMV_HEADER_LEN * 2:
@@ -437,6 +488,11 @@ def main() -> int:
     parser.add_argument("--no-ogg-opt", action="store_true", help="Skip transcoding OGG audio to 44.1 kHz Vorbis")
     parser.add_argument("--no-json-lz4", action="store_true", help="Skip LZ4-compressing JSON entries in game.pak")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output files")
+    parser.add_argument(
+        "--skip-version-check",
+        action="store_true",
+        help="Convert the source copy even if it is not a known Fear & Hunger release",
+    )
     args = parser.parse_args()
 
     src_root = Path(args.src).resolve()
@@ -459,6 +515,28 @@ def main() -> int:
         )
         return 1
 
+    version_label = "unverified (--skip-version-check)"
+    if args.skip_version_check:
+        print("WARNING: --skip-version-check given; source copy not checked against a known release.")
+    else:
+        version_label, report = verify_game_version(src_root)
+        if version_label is None:
+            print(
+                "\n".join([
+                    f"ERROR: {src_root} is not a Fear & Hunger release this port supports.",
+                    *report,
+                    "",
+                    "Supported releases:",
+                    *(f"  - {label}" for label in KNOWN_RELEASES),
+                    "",
+                    "The port's shims and AOT patches target those exact files, so another",
+                    "version will most likely fail to build or crash on hardware. If you are",
+                    "porting to a new version deliberately, re-run with --skip-version-check.",
+                ]),
+                file=sys.stderr,
+            )
+            return 1
+
     with open(src_root / "data" / "System.json", "r", encoding="utf-8") as f:
         system_json = json.load(f)
 
@@ -469,7 +547,7 @@ def main() -> int:
             print("ERROR: System.json indicates encryption, but encryptionKey is invalid.", file=sys.stderr)
             return 1
 
-    print(f"Preparing assets:\n  Source: {src_root}\n  Output: {dst_root}")
+    print(f"Preparing assets:\n  Source: {src_root}\n  Version: {version_label}\n  Output: {dst_root}")
     dst_root.mkdir(parents=True, exist_ok=True)
     (dst_root / "save").mkdir(exist_ok=True)
 
