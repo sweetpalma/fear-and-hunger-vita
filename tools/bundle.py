@@ -302,12 +302,36 @@ def convert_hot_pngs_to_mvtex(dst_root: Path, force: bool = False) -> None:
     )
 
 
+FFMPEG_MISSING_MSG = """\
+ERROR: 'ffmpeg' was not found on PATH, and it is required to prepare the audio.
+
+The game ships ~200 MB of OGG audio at sample rates from 11 kHz to 96 kHz, in mono,
+stereo, and one 6-channel file. The transcode pass resamples all of it to the 44.1 kHz
+stereo rate the Vita mixer runs at, and shrinks it to ~53 MB (game.pak: ~178 MB rather
+than ~325 MB). Skipping it costs both space and runtime CPU on every sound played.
+
+Install ffmpeg:
+  Windows   winget install Gyan.FFmpeg
+  macOS     brew install ffmpeg
+  Debian    sudo apt install ffmpeg
+
+Or use the Docker path, which includes it:
+  docker compose run --rm bundle
+
+To build without the audio pass anyway, re-run with --no-ogg-opt."""
+
+NO_OGG_OPT_WARNING = """\
+WARNING: --no-ogg-opt given; audio will be packed as-is.
+  game.pak will be roughly 325 MB instead of ~178 MB, and the Vita mixer will resample
+  nearly every sound at playback time (sources range from 11 kHz to 96 kHz)."""
+
+
 def optimize_ogg_audio(dst_root: Path, force: bool = False) -> None:
     """Transcode OGG audio to 44.1 kHz Vorbis (~112 kbps BGM/BGS/ME, ~96 kbps SE) for Vita."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        print("  Skipping OGG audio optimization (install 'ffmpeg' to enable)")
-        return
+        print(FFMPEG_MISSING_MSG, file=sys.stderr)
+        raise SystemExit(1)
 
     audio_root = dst_root / "audio"
     if not audio_root.is_dir():
@@ -485,7 +509,11 @@ def main() -> int:
     parser.add_argument("--dst", default="build/data", help="Output directory")
     parser.add_argument("--pack", default="", help="Also pack into a single-file MVPAK archive (e.g. build/game.pak)")
     parser.add_argument("--no-mvtex", action="store_true", help="Skip pre-decoding hot PNGs to LZ4 .mvtex")
-    parser.add_argument("--no-ogg-opt", action="store_true", help="Skip transcoding OGG audio to 44.1 kHz Vorbis")
+    parser.add_argument(
+        "--no-ogg-opt",
+        action="store_true",
+        help="Skip transcoding OGG audio to 44.1 kHz Vorbis (needs no ffmpeg, but roughly doubles game.pak)",
+    )
     parser.add_argument("--no-json-lz4", action="store_true", help="Skip LZ4-compressing JSON entries in game.pak")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output files")
     parser.add_argument(
@@ -536,6 +564,13 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+
+    # Checked up front rather than after ~1 GB of copying, so a missing ffmpeg fails in seconds
+    if args.no_ogg_opt:
+        print(NO_OGG_OPT_WARNING)
+    elif not shutil.which("ffmpeg"):
+        print(FFMPEG_MISSING_MSG, file=sys.stderr)
+        return 1
 
     with open(src_root / "data" / "System.json", "r", encoding="utf-8") as f:
         system_json = json.load(f)
