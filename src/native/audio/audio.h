@@ -61,6 +61,8 @@ private:
 	};
 
 	struct Sound {
+		// Decoded-PCM path (small, frequently retriggered SEs: footsteps, UI clicks).
+		std::shared_ptr<const std::vector<int16_t>> pcm;
 		// In-memory path (small SEs <= kSeCacheMaxFileBytes)
 		std::shared_ptr<const std::vector<uint8_t>> ogg_data;
 		stb_vorbis* vorbis = nullptr;
@@ -90,6 +92,21 @@ private:
 		uint64_t last_used_seq = 0;
 	};
 
+	struct PcmCacheEntry {
+		std::shared_ptr<const std::vector<int16_t>> pcm;
+		int sample_rate = 44100;
+		uint64_t last_used_seq = 0;
+	};
+
+	struct LoadStats {
+		uint32_t count = 0;
+		uint32_t slow = 0;      // loads over kSlowLoadMs
+		uint32_t decodes = 0;   // loads that had to run stb_vorbis
+		double total_ms = 0.0;
+		double max_ms = 0.0;
+		std::string worst_path;
+	};
+
 	static void sdl_callback(void* userdata, uint8_t* stream, int len);
 	static void* stream_trampoline(void* arg);
 	static bool open_stream_state(const platform::FileSlice& slice,
@@ -98,6 +115,10 @@ private:
 	                              int& out_sample_rate,
 	                              uint64_t& out_total_frames,
 	                              int& out_err);
+	static std::shared_ptr<const std::vector<int16_t>> decode_to_pcm(
+		const std::vector<uint8_t>& ogg, int& out_sample_rate);
+	std::string record_load_locked(double ms, bool decoded, const std::string& path);
+
 	void stream_loop();
 	void mix(int16_t* out, int frames);
 	void close_sound(Sound& s, std::vector<std::shared_ptr<StreamState>>& deferred_close);
@@ -112,6 +133,9 @@ private:
 	std::unordered_map<int, std::unique_ptr<Sound>> sounds_;
 	std::unordered_map<std::string, SeCacheEntry> se_cache_;
 	size_t se_cache_bytes_ = 0;
+	std::unordered_map<std::string, PcmCacheEntry> pcm_cache_;
+	size_t pcm_cache_bytes_ = 0;
+	LoadStats load_stats_;
 	std::vector<int16_t> scratch_;
 	std::vector<float> acc_;
 

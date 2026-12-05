@@ -57,6 +57,17 @@ constexpr size_t kAudioStreamStackBytes    = 256 * kKiB;
 constexpr int    kAudioBufferSamples       = 1024;
 #endif
 
+// --- Decoded-PCM SE Cache (src/native/audio/audio.cpp) ---
+constexpr size_t kSePcmMaxSrcBytes         =  96 * kKiB; // Only consider SEs this small for PCM caching
+constexpr size_t kSePcmMaxEntryBytes       = 512 * kKiB; // Discard the decode if PCM exceeds this (~3 s stereo)
+#ifdef PLATFORM_VITA
+constexpr size_t kSePcmCacheMaxBytes       =   3 * kMiB; // ~15 footstep variants is well under 1 MB
+constexpr size_t kSePcmCacheMaxEntries     =  48;
+#else
+constexpr size_t kSePcmCacheMaxBytes       =  12 * kMiB;
+constexpr size_t kSePcmCacheMaxEntries     = 128;
+#endif
+
 // --- JS Scene Teardown & ImageCache Thresholds (exposed via __native.memoryConfig -> src/shim/mv/memory.js) ---
 constexpr double kGcJsHeapLimitMB          =  36.0; // Trigger GC on scene change above this live JS heap
 constexpr double kGcCanvasMapLimitMB       =  20.0; // Trigger GC on Map -> Map above this mutable canvas MB

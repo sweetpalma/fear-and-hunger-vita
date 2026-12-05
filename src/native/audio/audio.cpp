@@ -7,6 +7,7 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <unordered_set>
@@ -26,6 +27,84 @@ using mv_config::kAudioStreamBufBytes;
 using mv_config::kAudioStreamRingFrames;
 using mv_config::kAudioStreamStackBytes;
 using mv_config::kMaxActiveSounds;
+using mv_config::kSePcmMaxSrcBytes;
+using mv_config::kSePcmMaxEntryBytes;
+using mv_config::kSePcmCacheMaxBytes;
+using mv_config::kSePcmCacheMaxEntries;
+
+namespace {
+constexpr double kSlowLoadMs = 4.0;
+constexpr uint32_t kLoadStatsInterval = 64;
+} // namespace
+
+std::shared_ptr<const std::vector<int16_t>> AudioEngine::decode_to_pcm(
+	const std::vector<uint8_t>& ogg, int& out_sample_rate) {
+	int channels = 0;
+	int sample_rate = 0;
+	short* raw = nullptr;
+	// Returns frames (samples per channel), interleaved across `channels`.
+	int frames = stb_vorbis_decode_memory(ogg.data(), static_cast<int>(ogg.size()),
+	                                      &channels, &sample_rate, &raw);
+	if (frames <= 0 || !raw) {
+		if (raw) std::free(raw);
+		return nullptr;
+	}
+	// Anything other than mono/stereo keeps the streaming Vorbis path.
+	if (channels != 1 && channels != 2) {
+		std::free(raw);
+		return nullptr;
+	}
+	const size_t out_bytes = static_cast<size_t>(frames) * 2 * sizeof(int16_t);
+	if (out_bytes > kSePcmMaxEntryBytes) {
+		std::free(raw);
+		return nullptr;
+	}
+	std::shared_ptr<std::vector<int16_t>> pcm;
+	try {
+		pcm = std::make_shared<std::vector<int16_t>>(static_cast<size_t>(frames) * 2);
+	} catch (const std::bad_alloc&) {
+		std::free(raw);
+		return nullptr;
+	}
+	if (channels == 2) {
+		std::memcpy(pcm->data(), raw, out_bytes);
+	} else {
+		for (int i = 0; i < frames; ++i) {
+			(*pcm)[static_cast<size_t>(i) * 2 + 0] = raw[i];
+			(*pcm)[static_cast<size_t>(i) * 2 + 1] = raw[i];
+		}
+	}
+	std::free(raw);
+	out_sample_rate = sample_rate > 0 ? sample_rate : 44100;
+	return pcm;
+}
+
+std::string AudioEngine::record_load_locked(double ms, bool decoded, const std::string& path) {
+	LoadStats& st = load_stats_;
+	st.count++;
+	st.total_ms += ms;
+	if (decoded) st.decodes++;
+	if (ms > kSlowLoadMs) st.slow++;
+	if (ms > st.max_ms) {
+		st.max_ms = ms;
+		st.worst_path = path;
+	}
+	if (st.count < kLoadStatsInterval) return std::string();
+
+	// Format here (cheap, no I/O); the caller logs it after releasing mu_.
+	char buf[320];
+	std::snprintf(buf, sizeof(buf),
+	              "AudioProf: %u loads, mean=%.1fms slow(>%.0fms)=%u vorbisDecodes=%u "
+	              "max=%.1fms(%s) | pcmCache=%u/%uKB seCache=%u/%uKB",
+	              st.count, st.total_ms / st.count, kSlowLoadMs, st.slow, st.decodes,
+	              st.max_ms, st.worst_path.c_str(),
+	              static_cast<unsigned>(pcm_cache_.size()),
+	              static_cast<unsigned>(pcm_cache_bytes_ / 1024),
+	              static_cast<unsigned>(se_cache_.size()),
+	              static_cast<unsigned>(se_cache_bytes_ / 1024));
+	st = LoadStats{};
+	return std::string(buf);
+}
 
 // --- StreamState ---
 
@@ -337,6 +416,8 @@ void AudioEngine::shutdown() {
 		sounds_.clear();
 		se_cache_.clear();
 		se_cache_bytes_ = 0;
+		pcm_cache_.clear();
+		pcm_cache_bytes_ = 0;
 	}
 	for (auto& st : deferred_close) {
 		if (st) st->close();
@@ -383,22 +464,58 @@ void AudioEngine::evict_stopped_locked(std::vector<std::shared_ptr<StreamState>>
 int AudioEngine::load(const std::string& full_path) {
 	if (headless_) return next_id_++;
 
+	const double load_t0 = platform::now_ms();
 	std::vector<std::shared_ptr<StreamState>> deferred_close;
 	try {
 		std::shared_ptr<const std::vector<uint8_t>> ogg_ptr;
+		std::shared_ptr<const std::vector<int16_t>> pcm_ptr;
+		int pcm_rate = 44100;
 		{
 			std::lock_guard<std::mutex> lock(mu_);
 			evict_stopped_locked(deferred_close);
-			auto it = se_cache_.find(full_path);
-			if (it != se_cache_.end()) {
-				it->second.last_used_seq = seq_++;
-				ogg_ptr = it->second.data;
+			// Decoded PCM first: a hit here skips stb_vorbis entirely, which is the
+			// whole point (MV builds a new WebAudio per playSe, so a footstep would
+			// otherwise rebuild Vorbis codebooks on the main thread once per tile).
+			auto pit = pcm_cache_.find(full_path);
+			if (pit != pcm_cache_.end()) {
+				pit->second.last_used_seq = seq_++;
+				pcm_ptr = pit->second.pcm;
+				pcm_rate = pit->second.sample_rate;
+			} else {
+				auto it = se_cache_.find(full_path);
+				if (it != se_cache_.end()) {
+					it->second.last_used_seq = seq_++;
+					ogg_ptr = it->second.data;
+				}
 			}
 		}
 		for (auto& st : deferred_close) {
 			if (st) st->close();
 		}
 		deferred_close.clear();
+
+		if (pcm_ptr) {
+			auto s = std::make_unique<Sound>();
+			s->pcm = pcm_ptr;
+			s->channels = 2;
+			s->sample_rate = pcm_rate;
+			s->total_frames = pcm_ptr->size() / 2;
+			int id = 0;
+			std::string prof;
+			{
+				std::lock_guard<std::mutex> lock(mu_);
+				s->last_used_seq = seq_++;
+				evict_stopped_locked(deferred_close);
+				id = next_id_++;
+				sounds_[id] = std::move(s);
+				prof = record_load_locked(platform::now_ms() - load_t0, false, full_path);
+			}
+			if (!prof.empty()) platform::log_info("%s", prof.c_str());
+			for (auto& st : deferred_close) {
+				if (st) st->close();
+			}
+			return id;
+		}
 
 		if (!ogg_ptr) {
 			// Stream large OGGs (BGM/BGS/ME > 256 KB) via background PCM ring-buffer thread
@@ -465,6 +582,55 @@ int AudioEngine::load(const std::string& full_path) {
 			}
 		}
 
+		// Small enough to be worth decoding once and caching as PCM. Every later play
+		// of this path then costs a shared_ptr copy instead of a Vorbis setup parse.
+		// Decoded outside mu_: this is the slow call we are trying to stop repeating.
+		if (ogg_ptr->size() <= kSePcmMaxSrcBytes) {
+			int rate = 44100;
+			auto pcm = decode_to_pcm(*ogg_ptr, rate);
+			if (pcm) {
+				const size_t pcm_bytes = pcm->size() * sizeof(int16_t);
+				auto s = std::make_unique<Sound>();
+				s->pcm = pcm;
+				s->channels = 2;
+				s->sample_rate = rate;
+				s->total_frames = pcm->size() / 2;
+
+				int id = 0;
+				std::string prof;
+				{
+					std::lock_guard<std::mutex> lock(mu_);
+					while ((pcm_cache_.size() >= kSePcmCacheMaxEntries ||
+							pcm_cache_bytes_ + pcm_bytes > kSePcmCacheMaxBytes) &&
+						   !pcm_cache_.empty()) {
+						auto victim = pcm_cache_.begin();
+						for (auto it = pcm_cache_.begin(); it != pcm_cache_.end(); ++it) {
+							if (it->second.last_used_seq < victim->second.last_used_seq) {
+								victim = it;
+							}
+						}
+						pcm_cache_bytes_ -= victim->second.pcm->size() * sizeof(int16_t);
+						pcm_cache_.erase(victim);
+					}
+					if (pcm_cache_bytes_ + pcm_bytes <= kSePcmCacheMaxBytes) {
+						pcm_cache_[full_path] = PcmCacheEntry{pcm, rate, seq_++};
+						pcm_cache_bytes_ += pcm_bytes;
+					}
+					s->last_used_seq = seq_++;
+					evict_stopped_locked(deferred_close);
+					id = next_id_++;
+					sounds_[id] = std::move(s);
+					prof = record_load_locked(platform::now_ms() - load_t0, true, full_path);
+				}
+				if (!prof.empty()) platform::log_info("%s", prof.c_str());
+				for (auto& st : deferred_close) {
+					if (st) st->close();
+				}
+				return id;
+			}
+			// Not decodable or too large once expanded: fall through to the Vorbis path.
+		}
+
 		// Open stb_vorbis ONCE outside the audio mutex
 		int err = 0;
 		stb_vorbis* v = stb_vorbis_open_memory(
@@ -482,13 +648,16 @@ int AudioEngine::load(const std::string& full_path) {
 		s->sample_rate = info.sample_rate > 0 ? static_cast<int>(info.sample_rate) : 44100;
 
 		int id = 0;
+		std::string prof;
 		{
 			std::lock_guard<std::mutex> lock(mu_);
 			s->last_used_seq = seq_++;
 			evict_stopped_locked(deferred_close);
 			id = next_id_++;
 			sounds_[id] = std::move(s);
+			prof = record_load_locked(platform::now_ms() - load_t0, true, full_path);
 		}
+		if (!prof.empty()) platform::log_info("%s", prof.c_str());
 		for (auto& old_st : deferred_close) {
 			if (old_st) old_st->close();
 		}
@@ -515,7 +684,7 @@ bool AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 		auto& s = *it->second;
 		is_streamed = s.is_streamed;
 		if (!is_streamed) {
-			if (!s.vorbis) return false;
+			if (!s.pcm && !s.vorbis) return false;
 			s.loop = loop;
 			s.volume = std::max(0.0f, std::min(2.0f, volume));
 			s.pitch = std::max(0.25f, std::min(4.0f, pitch));
@@ -523,9 +692,15 @@ bool AudioEngine::play(int id, bool loop, float volume, float pitch, float pan, 
 			s.frac_pos = 0.0;
 			s.tail_frames = 0;
 			s.last_used_seq = seq_++;
-			if (offset_sec > 0.01f) {
-				unsigned int target = static_cast<unsigned int>(offset_sec * s.sample_rate);
-				stb_vorbis_seek(s.vorbis, target);
+			uint64_t target = (offset_sec > 0.01f)
+				? static_cast<uint64_t>(offset_sec * s.sample_rate)
+				: 0;
+			if (s.pcm) {
+				// Seeking is just a read cursor; clamp so a bad offset cannot run off the buffer.
+				const uint64_t total = s.pcm->size() / 2;
+				s.played_frames = (target < total) ? target : 0;
+			} else if (target > 0) {
+				stb_vorbis_seek(s.vorbis, static_cast<unsigned int>(target));
 				s.played_frames = target;
 			} else {
 				stb_vorbis_seek_start(s.vorbis);
@@ -695,10 +870,18 @@ size_t AudioEngine::memory_bytes() const {
 			total += kv.second.data->size();
 		}
 	}
+	for (const auto& kv : pcm_cache_) {
+		if (kv.second.pcm && seen.insert(kv.second.pcm.get()).second) {
+			total += kv.second.pcm->size() * sizeof(int16_t);
+		}
+	}
 	for (const auto& kv : sounds_) {
 		if (!kv.second) continue;
 		if (kv.second->ogg_data && seen.insert(kv.second->ogg_data.get()).second) {
 			total += kv.second->ogg_data->size();
+		}
+		if (kv.second->pcm && seen.insert(kv.second->pcm.get()).second) {
+			total += kv.second->pcm->size() * sizeof(int16_t);
 		}
 		if (kv.second->stream) {
 			total += kv.second->stream->io_buf_size;
@@ -729,7 +912,7 @@ void AudioEngine::mix(int16_t* out, int frames) {
 			if (!s.playing) continue;
 			if (s.is_streamed) {
 				if (!s.stream) continue;
-			} else {
+			} else if (!s.pcm) {
 				if (!s.vorbis) continue;
 			}
 
@@ -756,6 +939,31 @@ void AudioEngine::mix(int16_t* out, int frames) {
 						wake_streamer = true;
 					}
 					return got;
+				}
+				if (s.pcm) {
+					// Already-decoded stereo PCM: played_frames is just a read cursor.
+					const std::vector<int16_t>& buf = *s.pcm;
+					const uint64_t total = buf.size() / 2;
+					int done = 0;
+					while (done < want_frames) {
+						if (s.played_frames >= total) {
+							if (s.loop && total > 0) {
+								s.played_frames = 0;
+							} else {
+								s.playing = false;
+								break;
+							}
+						}
+						const uint64_t avail = total - s.played_frames;
+						const uint64_t want = static_cast<uint64_t>(want_frames - done);
+						const int take = static_cast<int>(avail < want ? avail : want);
+						std::memcpy(dst + static_cast<size_t>(done) * 2,
+						            buf.data() + static_cast<size_t>(s.played_frames) * 2,
+						            static_cast<size_t>(take) * 2 * sizeof(int16_t));
+						done += take;
+						s.played_frames += static_cast<uint64_t>(take);
+					}
+					return done;
 				}
 				int decoded_total = 0;
 				while (decoded_total < want_frames) {
