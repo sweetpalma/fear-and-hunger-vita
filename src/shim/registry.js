@@ -41,6 +41,7 @@
 		playerDashControl: true,    // dash setting, Square dashes, L/R act as Shift (coin, bow)
 		deferImageSwap: true,       // hold the old sprite until the new bitmap finishes decoding
 		screenTone: true,           // approximate command 223 screen tone (blindness, washes)
+		scrollTextPaging: true,     // page long Show Scrolling Text instead of one huge texture
 
 		// approximations (common event capping)
 		capCommonEvents: true,      // shared per-frame time budget instead of 1/16 rate

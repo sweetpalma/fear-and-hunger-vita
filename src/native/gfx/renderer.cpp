@@ -75,6 +75,8 @@ bool Renderer::init(int logical_w, int logical_h, bool headless) {
 	SDL_RendererInfo rinfo{};
 	SDL_GetRendererInfo(sdl_renderer_, &rinfo);
 	bool is_vita_gxm = (rinfo.name && std::strstr(rinfo.name, "gxm") != nullptr);
+	max_tex_w_ = rinfo.max_texture_width;
+	max_tex_h_ = rinfo.max_texture_height;
 
 	// Create an exact 1:1 816x624 GPU render target on OpenGL/Metal so tiles/sprites draw at integer
 	// texel centers. Skip on VITA gxm where single-buffered target textures force sceGxmFinish() stalls.
@@ -205,6 +207,18 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
 
 		if (tex_cache_.size() <= 5) {
 			platform::log_info("sync_texture: CreateTexture id=%d (%dx%d bpp=%u)", canvas_id, pw, ph, static_cast<unsigned>(bpp));
+		}
+
+		// Over the driver limit can never succeed, so skip the eviction-and-retry loop
+		// below (which would otherwise wipe the whole cache) and say so plainly.
+		if ((max_tex_w_ > 0 && pw > max_tex_w_) || (max_tex_h_ > 0 && ph > max_tex_h_)) {
+			static uint64_t last_oversize_frame = 0;
+			if (frame_num_ > last_oversize_frame + 60) {
+				last_oversize_frame = frame_num_;
+				platform::log_error("texture %dx%d exceeds driver max %dx%d (canvas id=%d): not drawn",
+									pw, ph, max_tex_w_, max_tex_h_, canvas_id);
+			}
+			return nullptr;
 		}
 
 		// Always use STATIC: we only ever upload via SDL_UpdateTexture() (never SDL_LockTexture).

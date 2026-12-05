@@ -76,6 +76,10 @@ private:
 	void evict_textures_if_needed(size_t extra_bytes = 0, int keep_canvas_id = -1);
 
 	bool headless_ = false;
+	// 0 = unknown/unlimited. Checked before SDL_CreateTexture so an impossible size
+	// does not trigger the eviction-and-retry loop.
+	int max_tex_w_ = 0;
+	int max_tex_h_ = 0;
 	int logical_w_ = 816;
 	int logical_h_ = 624;
 	uint64_t frame_num_ = 0;

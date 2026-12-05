@@ -403,6 +403,93 @@
 	});
 
 	MV.patch({
+		id: 'render.scroll-text',
+		phase: 'onload',
+		requires: ['Window_ScrollText'],
+		configFlag: 'scrollTextPaging',
+		kind: 'approximation',
+		patches: [
+			'Window_ScrollText.prototype.refresh',
+			'Window_ScrollText.prototype.contentsHeight',
+			'Window_ScrollText.prototype.updateMessage'
+		]
+	}, function () {
+		// Show Scrolling Text draws the whole text into one contents bitmap; the 141-line
+		// credits needs 780x5076, over the 4096 texture limit, so nothing was drawn at all.
+		// Past MAX_H, keep a window-sized bitmap and redraw the visible lines while scrolling.
+		// Lines are then drawn individually, so an escape code left open across a line break
+		// loses its state.
+		var W = global.Window_ScrollText.prototype;
+		var MAX_H = 2048;
+		var _origRefresh = W.refresh;
+
+		W.refresh = function() {
+			var ts = { index: 0 };
+			ts.text = this.convertEscapeCharacters(this._text);
+			this.resetFontSettings();
+			this._allTextHeight = this.calcTextHeight(ts, true);
+			this._mvPaged = this._allTextHeight > MAX_H;
+			if (!this._mvPaged) {
+				_origRefresh.call(this);
+				return;
+			}
+			this._mvLines = this._text.split('\n');
+			this._mvScrollY = -this.height;
+			this.createContents();
+			this.origin.y = 0;
+			this._mvFill();
+		};
+
+		// As many whole lines as MAX_H allows. Scrolling within a page is just origin.y, which
+		// touches no pixels, so the page is refilled only when the view reaches its end.
+		W._mvSlotCount = function() {
+			return Math.max(Math.ceil(this.height / this.lineHeight()) + 1,
+				Math.floor((MAX_H - 1) / this.lineHeight()));
+		};
+
+		W.contentsHeight = function() {
+			if (this._mvPaged) return this._mvSlotCount() * this.lineHeight() + 1;
+			return Math.max(this._allTextHeight, 1);
+		};
+
+		// Slot k holds line _mvBase + k at y = 1 + k*lineHeight.
+		W._mvDrawSlot = function(k) {
+			var i = this._mvBase + k;
+			if (i < 0 || i >= this._mvLines.length) return;
+			this.drawTextEx(this._mvLines[i], this.textPadding(), 1 + k * this.lineHeight());
+		};
+
+		W._mvFill = function() {
+			var lh = this.lineHeight();
+			this._mvBase = Math.floor(this._mvScrollY / lh);
+			this._mvSlots = this._mvSlotCount();
+			this.contents.clear();
+			for (var k = 0; k < this._mvSlots; k++) this._mvDrawSlot(k);
+		};
+
+		W.updateMessage = function() {
+			if (!this._mvPaged) {
+				this.origin.y += this.scrollSpeed();
+				if (this.origin.y >= this.contents.height) this.terminateMessage();
+				return;
+			}
+			this._mvScrollY += this.scrollSpeed();
+			if (this._mvScrollY >= this._allTextHeight) {
+				this.terminateMessage();
+				return;
+			}
+			// Pure origin.y scroll until the view runs off the rendered page.
+			var off = this._mvScrollY - this._mvBase * this.lineHeight();
+			var visible = this.height - this.padding * 2;
+			if (off < 0 || off + visible > this.contents.height) {
+				this._mvFill();
+				off = this._mvScrollY - this._mvBase * this.lineHeight();
+			}
+			this.origin.y = off;
+		};
+	});
+
+	MV.patch({
 		id: 'render.screen-tone',
 		phase: 'onload',
 		requires: ['Spriteset_Base', 'ScreenSprite', 'Game_Screen'],
