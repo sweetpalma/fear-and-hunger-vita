@@ -403,6 +403,84 @@
 	});
 
 	MV.patch({
+		id: 'render.defer-image-swap',
+		phase: 'onload',
+		requires: ['Sprite'],
+		configFlag: 'deferImageSwap',
+		kind: 'approximation',
+		patches: [
+			'Sprite.prototype.bitmap',
+			'Sprite_Character.prototype.updateBitmap'
+		]
+	}, function () {
+		// A sprite handed a bitmap that is still decoding draws nothing, so a 322 Change Actor
+		// Images swap (limb loss) blanks the character for the frames ImageLoader needs. Hold
+		// the old bitmap until the new one is ready.
+		var SWAP_WAIT_LIMIT = 120;   // frames before giving up and showing whatever we have
+
+		// Sprite_Character commits _characterIndex/_isBigCharacter together with the bitmap, so
+		// the whole commit is deferred: holding the old sheet while using the new indices would
+		// sample the wrong cell.
+		if (typeof global.Sprite_Character === 'function') {
+			// Opts out of the generic setter below: this class defers as a whole, and letting
+			// the setter defer again would commit the new index against the old sheet.
+			global.Sprite_Character.prototype._mvOwnDefer = true;
+			global.Sprite_Character.prototype.updateBitmap = function() {
+				if (!this.isImageChanged()) return;
+				var tileId = this._character.tileId();
+				var cur = this._bitmap;
+				if (tileId <= 0 && cur && cur.isReady()) {
+					var next = global.ImageManager.loadCharacter(this._character.characterName());
+					if (next && !next.isReady() && !next.isError()) {
+						this._mvSwapWait = (this._mvSwapWait || 0) + 1;
+						if (this._mvSwapWait < SWAP_WAIT_LIMIT) return;
+					}
+				}
+				this._mvSwapWait = 0;
+				this._tilesetId = global.$gameMap.tilesetId();
+				this._tileId = tileId;
+				this._characterName = this._character.characterName();
+				this._characterIndex = this._character.characterIndex();
+				if (this._tileId > 0) this.setTileBitmap();
+				else this.setCharacterBitmap();
+			};
+		}
+
+		// Everything else swaps through the bitmap setter: Sprite_Actor's _mainSprite (battle
+		// dismemberment), Sprite_Enemy, Sprite_Picture. Intercepted here rather than in their
+		// updateBitmap because YEP_BattleEngineCore captured the vanilla
+		// Sprite_Actor.updateBitmap by reference, so wrapping cannot reach the assignment.
+		// Their updateFrame reads the displayed bitmap's own size, so a held bitmap stays
+		// self-consistent.
+		var desc = Object.getOwnPropertyDescriptor(global.Sprite.prototype, 'bitmap');
+		if (desc && typeof desc.get === 'function' && typeof desc.set === 'function') {
+			var _origGet = desc.get, _origSet = desc.set;
+			Object.defineProperty(global.Sprite.prototype, 'bitmap', {
+				get: _origGet,
+				set: function(value) {
+					if (this._bitmap === value) return;
+					var cur = this._bitmap;
+					// null/error/first-load commit immediately: clearing a sprite must still clear.
+					if (!this._mvOwnDefer &&
+						value && cur && cur.isReady() && !value.isReady() && !value.isError()) {
+						var self = this;
+						this._mvPendingBitmap = value;
+						value.addLoadListener(function() {
+							if (self._mvPendingBitmap !== value) return;
+							self._mvPendingBitmap = null;
+							_origSet.call(self, value);
+						});
+						return;
+					}
+					this._mvPendingBitmap = null;
+					_origSet.call(this, value);
+				},
+				configurable: true
+			});
+		}
+	});
+
+	MV.patch({
 		id: 'render.encounter-effect',
 		phase: 'onload',
 		kind: 'approximation',
