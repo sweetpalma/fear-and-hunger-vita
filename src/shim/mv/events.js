@@ -899,13 +899,28 @@
 			// so per-event caches must stay out of them.
 			var _cls = null;        // eventId -> CLS_*
 			var _clsBase = null;    // eventId -> static CLS_* to fall back to once settled
-			var _clsArrow = null;   // eventId -> is this the arrow_check event?
+			var _clsCheck = null;   // eventId -> is this a *_check hit poller?
 			var _clsSrc = null;     // $gameMap._events identity these arrays describe
+
+			// Hit detection in this game is a parallel event polling for an exact tile match
+			// between the player and a projectile (arrow_check vs arrow_player/arrow1/
+			// heavyarrow1, backstab_check vs backstab). Throttled to 1 frame in 8, those pollers
+			// miss a projectile moving at moveSpeed 6 (a tile every 2-4 frames), so arrows pass
+			// through the player. Full rate for a short window after any fast event step.
+			// moveSpeed 6 is the filter: speed 5 is used by 9008 ordinary pages, 6 only by
+			// projectiles and 'backstab'.
+			var _fastMoveFrames = 0;
+			var kFastMoveBoostFrames = 12;
+
+			function _isHitCheck(name) {
+				return typeof name === 'string' && name.length > 6 &&
+					name.slice(-6) === '_check';
+			}
 
 			function _clsReset() {
 				_cls = null;
 				_clsBase = null;
-				_clsArrow = null;
+				_clsCheck = null;
 				_clsSrc = null;
 			}
 
@@ -914,7 +929,7 @@
 				var n = map._events.length;
 				_cls = new Array(n);
 				_clsBase = new Array(n);
-				_clsArrow = new Array(n);
+				_clsCheck = new Array(n);
 				_clsSrc = map._events;
 				var evs = map.events();
 				for (var i = 0; i < evs.length; i++) {
@@ -924,7 +939,7 @@
 					_clsBase[id] = base;
 					_cls[id] = (base < CLS_PARALLEL && !_settled(ev)) ? CLS_ACTIVE : base;
 					var evd = ev.event();
-					_clsArrow[id] = !!(evd && evd.name === 'arrow_check');
+					_clsCheck[id] = !!(evd && _isHitCheck(evd.name));
 				}
 			}
 
@@ -948,14 +963,28 @@
 					return r;
 				};
 			}
+			// As _hookPromote, but also opens the hit-poller boost window. Movement only: an
+			// image or balloon change is not a projectile step.
+			function _hookPromoteMove(proto, name) {
+				if (!proto || typeof proto[name] !== 'function') return;
+				var orig = proto[name];
+				proto[name] = function() {
+					var r = orig.apply(this, arguments);
+					if (this._eventId !== undefined) {
+						_promote(this);
+						if (this._moveSpeed >= 6) _fastMoveFrames = kFastMoveBoostFrames;
+					}
+					return r;
+				};
+			}
 			if (_GC) {
 				_hookPromote(_GC.prototype, 'forceMoveRoute');
 				_hookPromote(_GC.prototype, 'requestBalloon');
 			}
 			if (_GCB) {
-				_hookPromote(_GCB.prototype, 'jump');
-				_hookPromote(_GCB.prototype, 'moveStraight');
-				_hookPromote(_GCB.prototype, 'moveDiagonally');
+				_hookPromoteMove(_GCB.prototype, 'jump');
+				_hookPromoteMove(_GCB.prototype, 'moveStraight');
+				_hookPromoteMove(_GCB.prototype, 'moveDiagonally');
 				_hookPromote(_GCB.prototype, 'requestAnimation');
 				_hookPromote(_GCB.prototype, 'setImage');
 			}
@@ -1010,6 +1039,7 @@
 				var dense = nEv > 20;
 				var veryDense = nEv > 100;
 				var shiftHeld = (typeof global.Input === 'object' && global.Input && global.Input.isPressed('shift'));
+				if (_fastMoveFrames > 0) _fastMoveFrames--;
 				_clsEnsure(this);
 				// Safety net: every 64th frame re-derive the class, so any runtime state change
 				// not covered by the promote hooks self-corrects within about a second.
@@ -1046,10 +1076,17 @@
 					} else if (cls === CLS_AUTORUN) {
 						_updEv(ev);
 					} else if (cls === CLS_PARALLEL) {
-						// Stagger parallel map events on dense maps (every 8th frame; the
-						// arrow_check event every 2nd while dashing -- matched by name, since its
-						// event id is 34 on only a minority of maps and 148/149 on Map001).
-						var mask = dense ? ((_clsArrow[id] && shiftHeld) ? 1 : 7) : 0;
+						// Stagger parallel map events on dense maps (every 8th frame). *_check
+						// pollers go to full rate while a projectile is in flight, or every 2nd
+						// frame while the bow button is held.
+						var mask;
+						if (!dense) {
+							mask = 0;
+						} else if (_clsCheck[id]) {
+							mask = _fastMoveFrames > 0 ? 0 : (shiftHeld ? 1 : 7);
+						} else {
+							mask = 7;
+						}
 						if (mask === 0 || ((id + f) & mask) === 0) {
 							_updEv(ev);
 						} else if (ev._interpreter && ev._interpreter._waitCount > 0) {
