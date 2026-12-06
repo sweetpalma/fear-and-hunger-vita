@@ -17,6 +17,10 @@ constexpr size_t kVitaNewlibHeapBytes      =  68 * kMiB;
 constexpr size_t kVitaCanvasPoolBytes      =  36 * kMiB; // Isolated coalescing pool for >=4 KB pixel buffers
 constexpr size_t kVitaMainThreadStackBytes =   4 * kMiB;
 
+// Decoded file images this size or larger come off the top of the CanvasPool, everything
+// else off the bottom: opposite lifetimes, see docs/RESOURCES.md. 0 = single best-fit arena.
+constexpr size_t kPoolSplitBytes           = 256 * kKiB;
+
 // --- Static Hermes HadesGC Pool (src/native/main.cpp, src/native/hermes/runtime.cpp) ---
 // Init == Max so HadesGC uses the full reserved pool up front instead of collecting against
 // a smaller threshold while the memblock is already committed.

@@ -23,14 +23,18 @@ namespace {
 std::atomic<JsRuntime*> g_oom_runtime{nullptr};
 pthread_t g_oom_main_tid{};
 
+// Both outcomes are logged: "freed nothing" is the state just before an allocation fails,
+// and a worker thread gets no reclaim at all since only the runtime thread may walk it.
 void on_pixel_pool_oom() {
 	JsRuntime* rt = g_oom_runtime.load(std::memory_order_acquire);
-	if (!rt || !pthread_equal(pthread_self(), g_oom_main_tid)) return;
-	size_t freed = rt->unload_file_backed_cpu_pixels();
-	if (freed > 0) {
-		platform::log_info("CanvasPool OOM reclaim: freed %.1f MB of file-backed CPU pixels",
-						   static_cast<double>(freed) / (1024.0 * 1024.0));
+	if (!rt) return;
+	if (!pthread_equal(pthread_self(), g_oom_main_tid)) {
+		platform::log_info("CanvasPool OOM reclaim: skipped, not the runtime thread");
+		return;
 	}
+	size_t freed = rt->unload_file_backed_cpu_pixels();
+	platform::log_info("CanvasPool OOM reclaim: freed %.1f MB of file-backed CPU pixels",
+					   static_cast<double>(freed) / (1024.0 * 1024.0));
 }
 } // namespace
 

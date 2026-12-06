@@ -428,7 +428,7 @@ static bool maybe_decompress_mvz4_text(std::string& buf) {
 	return true;
 }
 
-bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
+static bool read_file_bytes_impl(const std::string& full_path, std::vector<uint8_t>& out) {
 	if (g_pak_mounted) {
 		std::string key = to_pak_key(full_path);
 		if (!key.empty()) {
@@ -517,6 +517,29 @@ bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
 	}
 	return true;
 #endif
+}
+
+// Asset reads are plain std::vectors on the newlib heap, and an MVZ4 entry holds the
+// compressed and decompressed copies at once: the biggest transients competing for arena.
+static std::atomic<unsigned long long> g_read_bytes_total{0};
+static std::atomic<size_t> g_read_bytes_largest{0};
+
+bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out) {
+	if (!read_file_bytes_impl(full_path, out)) return false;
+	size_t n = out.capacity();
+	g_read_bytes_total.fetch_add(n, std::memory_order_relaxed);
+	size_t cur = g_read_bytes_largest.load(std::memory_order_relaxed);
+	while (n > cur && !g_read_bytes_largest.compare_exchange_weak(cur, n, std::memory_order_relaxed)) {
+	}
+	return true;
+}
+
+unsigned long long file_read_bytes_total() {
+	return g_read_bytes_total.load(std::memory_order_relaxed);
+}
+
+size_t file_read_bytes_largest() {
+	return g_read_bytes_largest.load(std::memory_order_relaxed);
 }
 
 bool read_file_text(const std::string& full_path, std::string& out) {
@@ -736,7 +759,11 @@ double frame_cap() {
 	return g_frame_cap;
 }
 
+// Worker threads log too, and unsynchronized vfprintf spliced lines together mid-write.
+static std::mutex g_log_mu;
+
 void log_info(const char* fmt, ...) {
+	std::lock_guard<std::mutex> lock(g_log_mu);
 	va_list ap;
 	va_start(ap, fmt);
 	if (g_log_file) {
@@ -754,6 +781,7 @@ void log_info(const char* fmt, ...) {
 }
 
 void log_error(const char* fmt, ...) {
+	std::lock_guard<std::mutex> lock(g_log_mu);
 	va_list ap;
 	va_start(ap, fmt);
 	if (g_log_file) {

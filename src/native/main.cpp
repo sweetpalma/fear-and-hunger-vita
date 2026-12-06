@@ -413,6 +413,9 @@ int main(int argc, char** argv) {
 	int frame = 0;
 	double virtual_ms = platform::now_ms();
 	double last_fps_ms = platform::now_ms();
+#ifdef PLATFORM_VITA
+	size_t last_arena_bytes = 0;
+#endif
 	double next_frame_ms = platform::now_ms();
 	double prev_tick_ms = 0.0;
 	int late_frames = 0;
@@ -509,6 +512,7 @@ int main(int argc, char** argv) {
 			if (frame < 5) {
 				platform::log_info("MainLoop tick #%d start (t=%.1f ms)", frame, tnow);
 			}
+			pixel_pool::set_tick(static_cast<unsigned>(frame));
 			js.tick_frame(tnow);
 			double frame_dt = platform::now_ms() - tnow;
 			if (frame < 5) {
@@ -524,13 +528,25 @@ int main(int argc, char** argv) {
 				struct mallinfo mi = mallinfo();
 				double nl_used = static_cast<double>(static_cast<unsigned int>(mi.uordblks)) / (1024.0 * 1024.0);
 				double nl_arena = static_cast<double>(static_cast<unsigned int>(mi.arena)) / (1024.0 * 1024.0);
-				platform::log_info("Heartbeat: frame=%d fps=%.1f | %s | nl=%.1f/%.1fMB c=%.1f(m=%.1f/%u,f=%.1f/%u) aud=%.1fMB",
+				pixel_pool::Stats pool = pixel_pool::stats();
+				platform::log_info("Heartbeat: frame=%d fps=%.1f | %s | nl=%.1f/%.1fMB pool=%.1f/%.0fMB big=%.1f c=%.1f(m=%.1f/%u,f=%.1f/%u) aud=%.1fMB",
 								   frame, fps, frame_stats.summary().c_str(),
 								   nl_used, nl_arena,
+								   static_cast<double>(pool.used) / (1024.0 * 1024.0),
+								   static_cast<double>(pool.capacity) / (1024.0 * 1024.0),
+								   static_cast<double>(pool.largest_free) / (1024.0 * 1024.0),
 								   static_cast<double>(mut_b + file_b) / (1024.0 * 1024.0),
 								   static_cast<double>(mut_b) / (1024.0 * 1024.0), static_cast<unsigned>(mut_n),
 								   static_cast<double>(file_b) / (1024.0 * 1024.0), static_cast<unsigned>(file_n),
 								   aud_mb);
+				// The arena tracks newlib's high-water mark, not its live bytes, and the
+				// crash came at its ceiling, so log each step up next to whatever caused it.
+				size_t arena_now = static_cast<size_t>(static_cast<unsigned int>(mi.arena));
+				bool grew = arena_now >= last_arena_bytes + 1024 * 1024;
+				if (grew || arena_now < last_arena_bytes || (frame % 1800) == 0) {
+					last_arena_bytes = arena_now;
+					pixel_pool::log_memory_state(grew ? "arena grew" : "periodic", 0);
+				}
 #else
 				platform::log_info("Heartbeat: frame=%d fps=%.1f | %s | c=%.1f(m=%.1f/%u,f=%.1f/%u) aud=%.1fMB",
 								   frame, fps, frame_stats.summary().c_str(),

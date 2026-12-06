@@ -52,6 +52,10 @@ GameDataStatus game_data_status();
 const std::string& game_data_detail();
 bool locate_file(const std::string& full_path, FileSlice& out);
 bool read_file_bytes(const std::string& full_path, std::vector<uint8_t>& out);
+// Cumulative bytes, and the largest single read, allocated for asset reads on the newlib
+// heap. Diagnostics for the MemProf log line.
+unsigned long long file_read_bytes_total();
+size_t file_read_bytes_largest();
 bool read_file_text(const std::string& full_path, std::string& out);
 bool write_file_bytes(const std::string& full_path, const uint8_t* data, size_t len);
 bool write_file_text(const std::string& full_path, const std::string& text);
@@ -63,8 +67,10 @@ bool delete_file(const std::string& full_path);
 void ensure_dir(const std::string& dir_path);
 
 double now_ms();
-void log_info(const char* fmt, ...);
-void log_error(const char* fmt, ...);
+// format(printf) so a mismatched specifier is a compile error rather than a corrupt
+// diagnostic line: these are varargs, so nothing else checks them.
+void log_info(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void log_error(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
 // Target frames per second for the main loop. 0 means "use the runtime default"
 // (60). Set from JS via __native.setFrameCap (MV.config.frameCap).

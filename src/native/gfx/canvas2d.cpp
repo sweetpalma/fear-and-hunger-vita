@@ -262,6 +262,7 @@ bool Canvas2D::ensure_pixels_allocated() {
 	phys_height_ = height_;
 	half_res_ = false;
 	format_ = PixelFormat::RGBA8888;
+	pixel_pool::AllocKindScope kind(pixel_pool::Kind::Draw);
 	pixels_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
 	return true;
 }
@@ -312,6 +313,8 @@ void Canvas2D::ensure_rgba8888() {
 		ensure_pixels_loaded();
 	}
 	source_path_.clear(); // Becoming mutable
+	// A draw target now, even though the source was a file: long-lived end of the pool.
+	pixel_pool::AllocKindScope kind(pixel_pool::Kind::Draw);
 	pixel_pool::PixelBuffer rgba(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4, 0);
 	if (!pixels_.empty() && phys_width_ > 0 && phys_height_ > 0) {
 		for (int y = 0; y < height_; ++y) {
@@ -475,6 +478,8 @@ bool Canvas2D::ensure_pixels_loaded() const {
 	if (!pixels_.empty()) return true;
 	if (source_path_.empty()) return false;
 
+	// Reloadable from game.pak and dropped after GPU upload: the churning class.
+	pixel_pool::AllocKindScope kind(pixel_pool::Kind::FileImage);
 	const std::string& full_path = source_path_;
 	std::vector<uint8_t> bytes;
 	// Fast path: try pre-decoded LZ4 .mvtex texture first (~30x faster than libpng on Vita)

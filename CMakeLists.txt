@@ -100,6 +100,9 @@ add_executable(fear_and_hunger
 	src/native/hermes/bindings_audio.cpp
 )
 target_compile_definitions(fear_and_hunger PRIVATE NDEBUG)
+# Only -Wformat, not -Wall: it is what makes the format(printf) attribute on
+# platform::log_info/log_error check the diagnostic call sites.
+target_compile_options(fear_and_hunger PRIVATE -Wformat -Werror=format)
 target_include_directories(fear_and_hunger PRIVATE
 	src/native
 	src/native/vendor/stb
