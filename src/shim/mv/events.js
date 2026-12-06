@@ -753,6 +753,20 @@
 			// so each _interpreter) goes through JsonEx into every save.
 			var _ceWaited = [];
 
+			// `Wait N` lands in whichever interpreter is deepest in the child chain, and vanilla
+			// decrements exactly one level per update call (updateChild recurses before
+			// updateWaitCount). A scene invoked with `Common Event` does all of its waiting
+			// there, so ageing only the top level leaves those waits running at the throttled
+			// rate. _list rather than isRunning() to keep this off the JSI call path.
+			function _deepestInterp(interp) {
+				var child = interp._childInterpreter;
+				while (child && child._list) {
+					interp = child;
+					child = interp._childInterpreter;
+				}
+				return interp;
+			}
+
 			function _ageCeWaits(ces, uncap, nCe) {
 				for (var i = 0; i < nCe; i++) {
 					_ceWaited[i] = 0;
@@ -760,9 +774,10 @@
 					var interp = ce._interpreter;
 					// Uncapped common events already update every frame and age their own wait.
 					if (!interp || uncap[ce._commonEventId]) continue;
-					var w = interp._waitCount;
+					var deep = _deepestInterp(interp);
+					var w = deep._waitCount;
 					if (w > 0) {
-						interp._waitCount = w - 1;
+						deep._waitCount = w - 1;
 						_ceWaited[i] = 1;
 					}
 				}
@@ -1076,23 +1091,33 @@
 					} else if (cls === CLS_AUTORUN) {
 						_updEv(ev);
 					} else if (cls === CLS_PARALLEL) {
-						// Stagger parallel map events on dense maps (every 8th frame). *_check
-						// pollers go to full rate while a projectile is in flight, or every 2nd
-						// frame while the bow button is held.
-						var mask;
-						if (!dense) {
-							mask = 0;
-						} else if (_clsCheck[id]) {
-							mask = _fastMoveFrames > 0 ? 0 : (shiftHeld ? 1 : 7);
+						var itp = ev._interpreter;
+						var deep = (itp && itp._list) ? _deepestInterp(itp) : null;
+						if (deep !== null) {
+							// Mid-pass. A pass that stopped anywhere other than a `Wait` is
+							// blocked on the scene (a message, a forced move route, a child
+							// common event) and has to resume on the frame that clears, not up
+							// to 8 frames later -- that stall is the gap between the text boxes
+							// of a cutscene called from a parallel event. Only `Wait N` is
+							// throttleable, and ageing it every frame ends it when vanilla would.
+							if (deep._waitCount > 0) {
+								if (--deep._waitCount <= 0) _updEv(ev);
+							} else {
+								_updEv(ev);
+							}
 						} else {
-							mask = 7;
-						}
-						if (mask === 0 || ((id + f) & mask) === 0) {
-							_updEv(ev);
-						} else if (ev._interpreter && ev._interpreter._waitCount > 0) {
-							// Keep Wait N commands (e.g. Smash Pit Elite Guard Wait 200) ticking at
-							// real 1:1 frame rate instead of 8x slower under parallel throttling.
-							if (--ev._interpreter._waitCount <= 0) {
+							// Between passes: stagger on dense maps (every 8th frame). *_check
+							// pollers go to full rate while a projectile is in flight, or every
+							// 2nd frame while the bow button is held.
+							var mask;
+							if (!dense) {
+								mask = 0;
+							} else if (_clsCheck[id]) {
+								mask = _fastMoveFrames > 0 ? 0 : (shiftHeld ? 1 : 7);
+							} else {
+								mask = 7;
+							}
+							if (mask === 0 || ((id + f) & mask) === 0) {
 								_updEv(ev);
 							}
 						}
