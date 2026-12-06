@@ -58,7 +58,7 @@
 		pureMode: false,            // force every 'approximation' patch off
 		profile: false,             // run the profilers in debug.js
 		deepEventProfile: false,    // per-event timing in MapProf/EvProf (costs ~2 us per event update)
-		saveHotkey: true            // Vita Select / desktop F5 opens Scene_Save
+		saveHotkey: false           // Vita Select / desktop F5 opens Scene_Save
 	};
 
 	// --- Registration --------------------------------------------------
