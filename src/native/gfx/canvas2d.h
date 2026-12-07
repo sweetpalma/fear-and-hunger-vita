@@ -68,6 +68,7 @@ public:
 	int bytes_per_pixel() const { return format_ == PixelFormat::RGBA8888 ? 4 : 2; }
 	size_t byte_size() const { return pixels_.size(); }
 	bool is_file_backed() const { return !source_path_.empty(); }
+	const std::string& source_path() const { return source_path_; }
 	bool is_empty_transparent() const { return pixels_.empty() && source_path_.empty(); }
 	uint64_t version() const { return version_; }
 	const uint8_t* pixels() const { return pixels_.data(); }

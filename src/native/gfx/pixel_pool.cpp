@@ -304,7 +304,8 @@ void init() {
 	if (g_base) return;
 	const size_t try_sizes[] = {
 		mv_config::kVitaCanvasPoolBytes,
-		32 * mv_config::kMiB,
+		48 * mv_config::kMiB,
+		36 * mv_config::kMiB,
 		24 * mv_config::kMiB,
 		16 * mv_config::kMiB
 	};

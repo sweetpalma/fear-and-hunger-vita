@@ -99,8 +99,8 @@ What it does:
    - `Scene_Boot`: ~2.5 MB
    - `Scene_Title`: ~10.3 MB
    - Dense dungeon maps & combat: **~18–39 MB**
- - **Newlib Heap:** **68 MB** (`_newlib_heap_size_user`, `mv_config::kVitaNewlibHeapBytes`) for C++ runtime, STL structures, audio buffers, and small (`< 4 KB`) allocations.
- - **Isolated CanvasPool Memblock:** **36 MB** (`mv_config::kVitaCanvasPoolBytes`, `src/native/gfx/pixel_pool.cpp`) coalescing boundary-tag allocator exclusively for `Canvas2D` and `ImageLoader` pixel buffers (`>= 4 KB`), preventing large textures from fragmenting Newlib's `dlmalloc` arena (file-backed CPU pixels are still immediately evicted after GPU upload and auto-unloaded above `24 MB` or on OOM).
+ - **Newlib Heap:** **40 MB** (`_newlib_heap_size_user`, `mv_config::kVitaNewlibHeapBytes`) for C++ runtime, STL structures, audio buffers, and small (`< 4 KB`) allocations.
+ - **Isolated CanvasPool Memblock:** **64 MB** (`mv_config::kVitaCanvasPoolBytes`, `src/native/gfx/pixel_pool.cpp`) coalescing boundary-tag allocator exclusively for `Canvas2D` and `ImageLoader` pixel buffers (`>= 4 KB`), preventing large textures from fragmenting Newlib's `dlmalloc` arena (file-backed CPU pixels are still immediately evicted after GPU upload and auto-unloaded above `24 MB` or on OOM).
    - **Lifetime Split:** decoded file images at or above `kPoolSplitBytes` allocate from the top of the pool down, everything else from the bottom up. The two classes have opposite lifetimes — sheets churn per map load, while window and text buffers last a scene and run to hundreds live.
    - **Diagnostics:** `MemProf` / `MemHist` log the pool, Newlib `mallinfo` and per-class size/lifetime histograms on allocation failure, on each 1 MB arena step, and every 30 s; spills `>= 64 KB` get their own line.
  - **Worker Threads:** 2 async image decode threads × 256 KB stack + 1 async OGG audio streamer thread × 256 KB stack.

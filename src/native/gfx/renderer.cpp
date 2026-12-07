@@ -181,6 +181,19 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
 	auto it = tex_cache_.find(canvas_id);
 	bool needs_upload = (it == tex_cache_.end() || !it->second.tex || it->second.version != canvas.version());
 	if (needs_upload && !canvas.ensure_pixels_loaded()) {
+		static uint64_t last_reload_frame = 0;
+		static unsigned suppressed = 0;
+		if (last_reload_frame == 0 || frame_num_ >= last_reload_frame + 60) {
+			unsigned prev = suppressed;
+			suppressed = 0;
+			last_reload_frame = frame_num_;
+			const std::string& src = canvas.source_path();
+			platform::log_error("sync_texture: pixel reload failed (canvas id=%d, %dx%d, src=%s, suppressed=%u): not drawn",
+								canvas_id, canvas.width(), canvas.height(),
+								src.empty() ? "<mutable>" : src.c_str(), prev);
+		} else {
+			++suppressed;
+		}
 		return nullptr;
 	}
 
@@ -223,7 +236,7 @@ SDL_Texture* Renderer::sync_texture(int canvas_id, const Canvas2D& canvas) {
 
 		// Always use STATIC: we only ever upload via SDL_UpdateTexture() (never SDL_LockTexture).
 		// On Vita SDL2 (vitaGL), STREAMING allocates a full w*h*bpp CPU shadow buffer via SDL_malloc
-		// in Newlib for every mutable canvas, wasting 15-18 MB and fragmenting the 68 MB Newlib heap.
+		// in Newlib for every mutable canvas, wasting 15-18 MB and fragmenting the 40 MB Newlib heap.
 		int access = SDL_TEXTUREACCESS_STATIC;
 		SDL_Texture* tex = SDL_CreateTexture(sdl_renderer_, sdl_fmt, access, pw, ph);
 		// If VRAM is fragmented/full, evict older cached textures and retry
@@ -307,7 +320,23 @@ void Renderer::draw_canvas(int canvas_id, const Canvas2D& canvas,
 	uint8_t a8 = static_cast<uint8_t>(std::max(0.0f, std::min(1.0f, alpha)) * 255.0f + 0.5f);
 
 	if (headless_) {
-		if (canvas.is_empty_transparent() || !canvas.ensure_pixels_loaded()) return;
+		if (canvas.is_empty_transparent()) return;
+		if (!canvas.ensure_pixels_loaded()) {
+			static uint64_t last_headless_reload_frame = 0;
+			static unsigned suppressed = 0;
+			if (last_headless_reload_frame == 0 || frame_num_ >= last_headless_reload_frame + 60) {
+				unsigned prev = suppressed;
+				suppressed = 0;
+				last_headless_reload_frame = frame_num_;
+				const std::string& src = canvas.source_path();
+				platform::log_error("draw_canvas(headless): pixel reload failed (canvas id=%d, %dx%d, src=%s, suppressed=%u): not drawn",
+									canvas_id, canvas.width(), canvas.height(),
+									src.empty() ? "<mutable>" : src.c_str(), prev);
+			} else {
+				++suppressed;
+			}
+			return;
+		}
 		// Software blit into headless framebuffer (axis-aligned fast path)
 		float abs_dw = std::abs(dw);
 		float abs_dh = std::abs(dh);

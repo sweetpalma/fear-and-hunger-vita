@@ -13,8 +13,8 @@ constexpr size_t kMiB = 1024 * 1024;
 // Vita user RAM (~256 MB) is split between Newlib heap, the isolated CanvasPool memblock
 // (for Canvas2D/ImageLoader pixel buffers), the isolated Hermes HadesGC memblock
 // (+4 MB alignment slack), vitaGL's ram_mempool (~46 MB), eboot.bin (~15 MB), and thread stacks.
-constexpr size_t kVitaNewlibHeapBytes      =  68 * kMiB;
-constexpr size_t kVitaCanvasPoolBytes      =  36 * kMiB; // Isolated coalescing pool for >=4 KB pixel buffers
+constexpr size_t kVitaNewlibHeapBytes      =  40 * kMiB;
+constexpr size_t kVitaCanvasPoolBytes      =  64 * kMiB; // Isolated coalescing pool for >=4 KB pixel buffers
 constexpr size_t kVitaMainThreadStackBytes =   4 * kMiB;
 
 // Decoded file images this size or larger come off the top of the CanvasPool, everything

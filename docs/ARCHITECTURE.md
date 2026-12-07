@@ -181,8 +181,8 @@ All C++ memory, cache, and threading budgets live in `namespace mv_config` insid
 ### Deterministic Memory & Resource Management
 
  - **Isolated Heap Partitioning:** Three separate memory pools prevent pixel buffers from fragmenting either Newlib or HadesGC segments:
-   - **Newlib (`68 MB`):** C++ runtime, STL containers, audio buffers, and small (`< 4 KB`) allocations.
-   - **`CanvasPool` (`36 MB`):** Dedicated `sceKernelAllocMemBlock` with a coalescing boundary-tag allocator exclusively for `>= 4 KB` `Canvas2D` and `ImageLoader` pixel buffers.
+   - **Newlib (`40 MB`):** C++ runtime, STL containers, audio buffers, and small (`< 4 KB`) allocations.
+   - **`CanvasPool` (`64 MB`):** Dedicated `sceKernelAllocMemBlock` with a coalescing boundary-tag allocator exclusively for `>= 4 KB` `Canvas2D` and `ImageLoader` pixel buffers.
    - **`HermesHeap` (`64 MB` usable / `68 MB` reserved):** Dedicated `sceKernelAllocMemBlock` routed via `--wrap=memalign`/`--wrap=free` for 4 MB-aligned HadesGC segments.
  - **Zero-Byte Lazy Canvas Allocation:** Newly created, resized, or fully cleared (`clearRect(0, 0, w, h)`) mutable canvases allocate **0 bytes** of CPU RAM and release any GPU texture until the first actual drawing call.
  - **Zero Texture Duplication:** Once `Renderer::sync_texture()` uploads a file-backed `.mvtex`/`.png` canvas to Vita VRAM, `Canvas2D::unload_cpu_pixels()` immediately frees its CPU pixel buffer. Unrendered file-backed images are also unloaded automatically above `kVitaMaxCanvasCpuBytes` (`24 MB`) and on scene transitions (`__native.canvasUnloadCpu()`). If evicted from the `18 MB` LRU VRAM cache or read by software `drawImage`/`getImageData`, `Canvas2D::ensure_pixels_loaded()` reloads transparently from `game.pak`.

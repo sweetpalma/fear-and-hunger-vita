@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <unordered_map>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -342,6 +343,20 @@ struct PngMemReader {
 	size_t pos;
 };
 
+struct PngErrCtx {
+	char msg[128];
+};
+
+void png_error_cb(png_structp png_ptr, png_const_charp msg) {
+	auto* ctx = static_cast<PngErrCtx*>(png_get_error_ptr(png_ptr));
+	if (ctx) {
+		std::snprintf(ctx->msg, sizeof(ctx->msg), "%s", msg ? msg : "unknown");
+	}
+	longjmp(png_jmpbuf(png_ptr), 1);
+}
+
+void png_warn_cb(png_structp, png_const_charp) {}
+
 void png_read_mem(png_structp png_ptr, png_bytep out, png_size_t len) {
 	auto* r = static_cast<PngMemReader*>(png_get_io_ptr(png_ptr));
 	if (r->pos + len > r->size) {
@@ -352,18 +367,31 @@ void png_read_mem(png_structp png_ptr, png_bytep out, png_size_t len) {
 	r->pos += len;
 }
 
-bool decode_png_libpng(const uint8_t* data, size_t size, int& out_w, int& out_h, pixel_pool::PixelBuffer& out_rgba) {
-	if (size < 8 || png_sig_cmp(data, 0, 8) != 0) return false;
+bool decode_png_libpng(const uint8_t* data, size_t size, int& out_w, int& out_h,
+					   pixel_pool::PixelBuffer& out_rgba, char* err_buf, size_t err_cap) {
+	auto set_err = [&](const char* msg) {
+		if (err_buf && err_cap > 0) std::snprintf(err_buf, err_cap, "%s", msg);
+	};
+	if (size < 8 || png_sig_cmp(data, 0, 8) != 0) {
+		set_err("not a PNG");
+		return false;
+	}
 
-	png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
-	if (!png) return false;
+	PngErrCtx err_ctx{};
+	png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, &err_ctx, png_error_cb, png_warn_cb);
+	if (!png) {
+		set_err("png_create_read_struct failed");
+		return false;
+	}
 	png_infop info = png_create_info_struct(png);
 	if (!info) {
 		png_destroy_read_struct(&png, nullptr, nullptr);
+		set_err("png_create_info_struct failed");
 		return false;
 	}
 	if (setjmp(png_jmpbuf(png))) {
 		png_destroy_read_struct(&png, &info, nullptr);
+		set_err(err_ctx.msg[0] ? err_ctx.msg : "libpng abort");
 		return false;
 	}
 
@@ -405,18 +433,48 @@ bool decode_png_libpng(const uint8_t* data, size_t size, int& out_w, int& out_h,
 
 namespace {
 
-bool decode_mvtex(const uint8_t* data, size_t size, int& out_w, int& out_h, pixel_pool::PixelBuffer& out_rgba) {
+void log_pixel_load_failure(const std::string& path, const char* reason) {
+	static std::mutex mu;
+	static double last_ms = -1e9;
+	static unsigned suppressed = 0;
+	double now = platform::now_ms();
+	unsigned prev_suppressed = 0;
+	{
+		std::lock_guard<std::mutex> lock(mu);
+		if (now - last_ms < 1000.0) {
+			++suppressed;
+			return;
+		}
+		last_ms = now;
+		prev_suppressed = suppressed;
+		suppressed = 0;
+	}
+	const char* p = path.empty() ? "<none>" : path.c_str();
+	if (prev_suppressed > 0) {
+		platform::log_error("ensure_pixels_loaded failed (%s): %s (suppressed=%u)",
+							p, reason, prev_suppressed);
+	} else {
+		platform::log_error("ensure_pixels_loaded failed (%s): %s", p, reason);
+	}
+}
+
+bool decode_mvtex(const uint8_t* data, size_t size, int& out_w, int& out_h,
+				  pixel_pool::PixelBuffer& out_rgba, const char** err_out = nullptr) {
 	if (size < 16 || std::memcmp(data, "MVTX", 4) != 0) return false;
 	uint32_t w = 0, h = 0, comp_size = 0;
 	std::memcpy(&w, data + 4, 4);
 	std::memcpy(&h, data + 8, 4);
 	std::memcpy(&comp_size, data + 12, 4);
-	if (w == 0 || h == 0 || w > 8192 || h > 8192 || 16u + comp_size > size) return false;
+	if (w == 0 || h == 0 || w > 8192 || h > 8192 || 16u + comp_size > size) {
+		if (err_out) *err_out = "MVTX invalid header/size";
+		return false;
+	}
 
 	size_t raw_size = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
 	out_rgba.resize(raw_size);
 	if (!platform::lz4_decompress_block(data + 16, comp_size, out_rgba.data(), raw_size)) {
 		out_rgba.clear();
+		if (err_out) *err_out = "MVTX lz4 decompress failed";
 		return false;
 	}
 	out_w = static_cast<int>(w);
@@ -430,14 +488,18 @@ bool decode_mvtex2(const uint8_t* data, size_t size,
 				   int& out_log_w, int& out_log_h,
 				   int& out_phys_w, int& out_phys_h,
 				   PixelFormat& out_fmt, bool& out_half_res,
-				   pixel_pool::PixelBuffer& out_pixels) {
+				   pixel_pool::PixelBuffer& out_pixels,
+				   const char** err_out = nullptr) {
 	if (size < 20 || std::memcmp(data, "MVT2", 4) != 0) return false;
 	uint32_t phys_w = 0, phys_h = 0, flags = 0, comp_size = 0;
 	std::memcpy(&phys_w, data + 4, 4);
 	std::memcpy(&phys_h, data + 8, 4);
 	std::memcpy(&flags, data + 12, 4);
 	std::memcpy(&comp_size, data + 16, 4);
-	if (phys_w == 0 || phys_h == 0 || phys_w > 8192 || phys_h > 8192 || 20u + comp_size > size) return false;
+	if (phys_w == 0 || phys_h == 0 || phys_w > 8192 || phys_h > 8192 || 20u + comp_size > size) {
+		if (err_out) *err_out = "MVT2 invalid header/size";
+		return false;
+	}
 
 	uint32_t fmt_code = flags & 0xFF;
 	bool half_res = (flags & 0x100) != 0;
@@ -450,6 +512,7 @@ bool decode_mvtex2(const uint8_t* data, size_t size,
 	out_pixels.resize(raw_size);
 	if (!platform::lz4_decompress_block(data + 20, comp_size, out_pixels.data(), raw_size)) {
 		out_pixels.clear();
+		if (err_out) *err_out = "MVT2 lz4 decompress failed";
 		return false;
 	}
 	out_phys_w = static_cast<int>(phys_w);
@@ -476,22 +539,27 @@ bool Canvas2D::load_from_image_file(const std::string& full_path) {
 
 bool Canvas2D::ensure_pixels_loaded() const {
 	if (!pixels_.empty()) return true;
-	if (source_path_.empty()) return false;
+	if (source_path_.empty()) {
+		log_pixel_load_failure(source_path_, "empty source_path");
+		return false;
+	}
 
 	// Reloadable from game.pak and dropped after GPU upload: the churning class.
 	pixel_pool::AllocKindScope kind(pixel_pool::Kind::FileImage);
 	const std::string& full_path = source_path_;
 	std::vector<uint8_t> bytes;
+	std::string mvtex_path;
+	const char* mvtex_err = nullptr;
 	// Fast path: try pre-decoded LZ4 .mvtex texture first (~30x faster than libpng on Vita)
 	if (full_path.size() > 4 &&
 		(full_path.compare(full_path.size() - 4, 4, ".png") == 0 ||
 		 full_path.compare(full_path.size() - 4, 4, ".PNG") == 0)) {
-		std::string mvtex_path = full_path.substr(0, full_path.size() - 4) + ".mvtex";
+		mvtex_path = full_path.substr(0, full_path.size() - 4) + ".mvtex";
 		if (platform::read_file_bytes(mvtex_path, bytes)) {
 			int lw = 0, lh = 0, pw = 0, ph = 0;
 			PixelFormat fmt = PixelFormat::RGBA8888;
 			bool hres = false;
-			if (decode_mvtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_)) {
+			if (decode_mvtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_, &mvtex_err)) {
 				const_cast<Canvas2D*>(this)->width_ = lw;
 				const_cast<Canvas2D*>(this)->height_ = lh;
 				phys_width_ = pw;
@@ -501,7 +569,7 @@ bool Canvas2D::ensure_pixels_loaded() const {
 				return true;
 			}
 			int fw = 0, fh = 0;
-			if (decode_mvtex(bytes.data(), bytes.size(), fw, fh, pixels_)) {
+			if (decode_mvtex(bytes.data(), bytes.size(), fw, fh, pixels_, &mvtex_err)) {
 				const_cast<Canvas2D*>(this)->width_ = fw;
 				const_cast<Canvas2D*>(this)->height_ = fh;
 				phys_width_ = fw;
@@ -510,19 +578,34 @@ bool Canvas2D::ensure_pixels_loaded() const {
 				half_res_ = false;
 				return true;
 			}
+			if (!mvtex_err) mvtex_err = "unknown mvtex magic";
 			bytes.clear();
 		}
 	}
 
 	if (!platform::read_file_bytes(full_path, bytes)) {
+		char reason[256];
+		bool src_exists = platform::file_exists(full_path);
+		if (mvtex_err) {
+			std::snprintf(reason, sizeof(reason),
+						  "sibling mvtex decode failed (%s); fallback read failed (exists=%d)",
+						  mvtex_err, src_exists ? 1 : 0);
+		} else {
+			bool mvtex_exists = !mvtex_path.empty() && platform::file_exists(mvtex_path);
+			std::snprintf(reason, sizeof(reason),
+						  "read_file_bytes failed (exists=%d, mvtex_exists=%d)",
+						  src_exists ? 1 : 0, mvtex_exists ? 1 : 0);
+		}
+		log_pixel_load_failure(full_path, reason);
 		return false;
 	}
 	// Also handle .mvtex directly if requested
+	const char* direct_mvtex_err = nullptr;
 	if (bytes.size() >= 16) {
 		int lw = 0, lh = 0, pw = 0, ph = 0;
 		PixelFormat fmt = PixelFormat::RGBA8888;
 		bool hres = false;
-		if (decode_mvtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_)) {
+		if (decode_mvtex2(bytes.data(), bytes.size(), lw, lh, pw, ph, fmt, hres, pixels_, &direct_mvtex_err)) {
 			const_cast<Canvas2D*>(this)->width_ = lw;
 			const_cast<Canvas2D*>(this)->height_ = lh;
 			phys_width_ = pw;
@@ -532,7 +615,7 @@ bool Canvas2D::ensure_pixels_loaded() const {
 			return true;
 		}
 		int fw = 0, fh = 0;
-		if (decode_mvtex(bytes.data(), bytes.size(), fw, fh, pixels_)) {
+		if (decode_mvtex(bytes.data(), bytes.size(), fw, fh, pixels_, &direct_mvtex_err)) {
 			const_cast<Canvas2D*>(this)->width_ = fw;
 			const_cast<Canvas2D*>(this)->height_ = fh;
 			phys_width_ = fw;
@@ -543,8 +626,9 @@ bool Canvas2D::ensure_pixels_loaded() const {
 		}
 	}
 #ifdef USE_LIBPNG
+	char png_err[128] = {0};
 	int pw = 0, ph = 0;
-	if (decode_png_libpng(bytes.data(), bytes.size(), pw, ph, pixels_)) {
+	if (decode_png_libpng(bytes.data(), bytes.size(), pw, ph, pixels_, png_err, sizeof(png_err))) {
 		const_cast<Canvas2D*>(this)->width_ = pw;
 		const_cast<Canvas2D*>(this)->height_ = ph;
 		phys_width_ = pw;
@@ -557,7 +641,36 @@ bool Canvas2D::ensure_pixels_loaded() const {
 	int w = 0, h = 0, ch = 0;
 	unsigned char* img = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &ch, 4);
 	if (!img) {
-		platform::log_error("stbi_load failed for %s: %s", full_path.c_str(), stbi_failure_reason());
+		char reason[320];
+		const char* stbi_err = stbi_failure_reason();
+#ifdef USE_LIBPNG
+		if (direct_mvtex_err) {
+			std::snprintf(reason, sizeof(reason),
+						  "decode failed (size=%u, mvtex=%s, libpng=%s, stbi=%s)",
+						  static_cast<unsigned>(bytes.size()), direct_mvtex_err,
+						  png_err[0] ? png_err : "unknown",
+						  stbi_err ? stbi_err : "unknown");
+		} else {
+			std::snprintf(reason, sizeof(reason),
+						  "decode failed (size=%u, libpng=%s, stbi=%s)",
+						  static_cast<unsigned>(bytes.size()),
+						  png_err[0] ? png_err : "unknown",
+						  stbi_err ? stbi_err : "unknown");
+		}
+#else
+		if (direct_mvtex_err) {
+			std::snprintf(reason, sizeof(reason),
+						  "decode failed (size=%u, mvtex=%s, stbi=%s)",
+						  static_cast<unsigned>(bytes.size()), direct_mvtex_err,
+						  stbi_err ? stbi_err : "unknown");
+		} else {
+			std::snprintf(reason, sizeof(reason),
+						  "decode failed (size=%u, stbi=%s)",
+						  static_cast<unsigned>(bytes.size()),
+						  stbi_err ? stbi_err : "unknown");
+		}
+#endif
+		log_pixel_load_failure(full_path, reason);
 		return false;
 	}
 	const_cast<Canvas2D*>(this)->width_ = w;
