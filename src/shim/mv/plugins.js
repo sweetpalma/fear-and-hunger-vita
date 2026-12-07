@@ -94,14 +94,28 @@
 					var ph = global.$gameMap.tileHeight();
 					var dx = global.$gameMap.displayX();
 					var dy = global.$gameMap.displayY();
+					var loopH = global.$gameMap.isLoopHorizontal();
+					var loopV = global.$gameMap.isLoopVertical();
+					var halfW = loopH ? global.$gameMap.width() * 0.5 : 0;
+					var halfH = loopV ? global.$gameMap.height() * 0.5 : 0;
 					_lmFlat.length = 0;
 
 					// 1. Player torch light
 					var pRad = (typeof global.$gameVariables.valueRadiusSave === 'function')
 						? global.$gameVariables.valueRadiusSave() : 0;
 					if (pRad > 0) {
-						var px = (global.$gamePlayer._realX - dx + 0.5) * pw;
-						var py = (global.$gamePlayer._realY - dy + 0.5) * ph;
+						var prx = global.$gamePlayer._realX - dx;
+						var pry = global.$gamePlayer._realY - dy;
+						if (loopH) {
+							if (prx < -halfW) prx += halfW * 2;
+							else if (prx > halfW) prx -= halfW * 2;
+						}
+						if (loopV) {
+							if (pry < -halfH) pry += halfH * 2;
+							else if (pry > halfH) pry -= halfH * 2;
+						}
+						var px = (prx + 0.5) * pw;
+						var py = (pry + 0.5) * ph;
 						var pColHex = (typeof global.$gameVariables.valuePlayerColorSave === 'function')
 							? global.$gameVariables.valuePlayerColorSave() : '#FFFFFF';
 						var pc = _parseHexRGB(pColHex);
@@ -145,8 +159,18 @@
 						if (gev && gev._erased) continue;
 						var ex = gev ? gev._realX : le.x;
 						var ey = gev ? gev._realY : le.y;
-						var lx = (ex - dx + 0.5) * pw;
-						var ly = (ey - dy + 0.5) * ph;
+						var lrx = ex - dx;
+						var lry = ey - dy;
+						if (loopH) {
+							if (lrx < -halfW) lrx += halfW * 2;
+							else if (lrx > halfW) lrx -= halfW * 2;
+						}
+						if (loopV) {
+							if (lry < -halfH) lry += halfH * 2;
+							else if (lry > halfH) lry -= halfH * 2;
+						}
+						var lx = (lrx + 0.5) * pw;
+						var ly = (lry + 0.5) * ph;
 						var r = le.radius;
 						if (lx + r < -32 || lx - r > 848 || ly + r < -32 || ly - r > 656) continue;
 						if (le.flicker) {

@@ -218,8 +218,8 @@
 						return;
 					}
 					var map = global.$gameMap;
-					var dx = ch._realX - map._displayX;
-					var dy = ch._realY - map._displayY;
+					var dx = map.adjustX(ch._realX);
+					var dy = map.adjustY(ch._realY);
 					var noAnim = (!this._animationSprites || this._animationSprites.length === 0) && !this._balloonSprite;
 					if ((dx < -2 || dx > 19 || dy < -2 || dy > 15) && noAnim) {
 						this.visible = false;
