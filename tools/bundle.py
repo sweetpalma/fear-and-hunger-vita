@@ -51,56 +51,67 @@ MVTEX_FOLDERS = {
 
 RPGMV_HEADER_LEN = 16
 
-# SHA-256 of the small, version-identifying files in a www/ tree. Checked before anything is
-# read out of the source copy, so an unsupported release fails here instead of on hardware.
-KNOWN_RELEASES = {
-    "Fear & Hunger v1.4.1": {
-        "data/System.json":   "0f874757e2a976c628b3a8c8d42132503ece94b71a3fc67d70ecb2b57c066fb8",
-        "data/MapInfos.json": "07b59fa36d24836bf040e5dc157f8c3ee161b9e177eece96a8f44d78fa66fa1d",
-        "data/Actors.json":   "404fd5dc519a860a4587805fa2b151f4a7d03105a5ca7d762d051a7ada56fef1",
-        "js/plugins.js":      "08393b363559e1b8ce32e634c8a02e5978f3fa7901f48848b2bd86f446da1905",
-        "js/rpg_core.js":     "46c3fd988480bf4644fa2c69dfd1bfe7ac09a9c6dc9583cffa834d9b56f2f65b",
-        "js/rpg_objects.js":  "0d34d6d0a9a51b7bc598cddff1ed766cf669b68934b2ef4a511884888ad6bc9c",
-        "js/rpg_managers.js": "a8e44210dcbd98b967967b2d2248d36123a49b6c79a40c39947497650d27981b",
-    },
-}
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+# Structural markers that identify Fear & Hunger (v1.x) across Mac, PC, Steam, and itch.io
+# without tripping on per-export encryptionKey, plugins.js, or CRLF/LF differences.
+REQUIRED_FILES = (
+    "data/System.json",
+    "data/MapInfos.json",
+    "data/Actors.json",
+    "data/Troops.json",
+    "data/CommonEvents.json",
+    "js/plugins.js",
+)
+REQUIRED_DIRS = ("img", "audio")
+EXPECTED_ACTORS = {"Mercenary", "Girl", "Knight", "Dark Priest", "Outlander", "Le'garde"}
+EXPECTED_MAP_COUNT = 169
 
 
 def verify_game_version(src_root: Path):
-    """Returns (label, []) on an exact match, else (None, lines) describing the closest release."""
-    closest_label, closest_diff, closest_lines = None, None, []
+    """Structural check that src_root is a complete Fear & Hunger copy (Mac/PC/Steam/itch.io)."""
+    issues = []
+    for rel in REQUIRED_FILES:
+        if not (src_root / rel).is_file():
+            issues.append(f"  Missing required file: {rel}")
+    for rel in REQUIRED_DIRS:
+        if not (src_root / rel).is_dir():
+            issues.append(f"  Missing required directory: {rel}/")
+    if issues:
+        return None, issues
 
-    for label, expected in KNOWN_RELEASES.items():
-        actual = {}
-        for rel in expected:
-            path = src_root / rel
-            actual[rel] = sha256_file(path) if path.is_file() else None
+    try:
+        sys_data = json.loads((src_root / "data" / "System.json").read_text(encoding="utf-8"))
+        title = str(sys_data.get("gameTitle", "")).strip()
+        if "fear & hunger" not in title.lower() or "termina" in title.lower():
+            issues.append(f"  Unexpected gameTitle in data/System.json: {title!r} (expected 'Fear & Hunger')")
+    except Exception as exc:
+        issues.append(f"  Failed to parse data/System.json: {exc}")
+        title = ""
 
-        diff = [rel for rel, want in expected.items() if actual[rel] != want]
-        if not diff:
-            return label, []
+    try:
+        actors = json.loads((src_root / "data" / "Actors.json").read_text(encoding="utf-8"))
+        names = {a.get("name") for a in actors if isinstance(a, dict)}
+        missing_actors = sorted(EXPECTED_ACTORS - names)
+        if missing_actors:
+            issues.append(f"  data/Actors.json does not match Fear & Hunger (missing: {', '.join(missing_actors)})")
+    except Exception as exc:
+        issues.append(f"  Failed to parse data/Actors.json: {exc}")
 
-        if closest_diff is None or len(diff) < len(closest_diff):
-            closest_label, closest_diff = label, diff
-            closest_lines = [
-                f"    {rel}: {'missing' if actual[rel] is None else actual[rel][:16] + '...'}"
-                f" (expected {expected[rel][:16]}...)"
-                for rel in diff
-            ]
+    map_count = 0
+    try:
+        map_infos = json.loads((src_root / "data" / "MapInfos.json").read_text(encoding="utf-8"))
+        map_count = sum(1 for m in map_infos if m)
+        if map_count == 0:
+            issues.append("  data/MapInfos.json contains no maps")
+    except Exception as exc:
+        issues.append(f"  Failed to parse data/MapInfos.json: {exc}")
 
-    summary = (
-        f"  Closest match is {closest_label} "
-        f"({len(closest_diff)} of {len(KNOWN_RELEASES[closest_label])} checked files differ):"
-    )
-    return None, [summary, *closest_lines]
+    if issues:
+        return None, issues
+
+    if map_count != EXPECTED_MAP_COUNT:
+        print(f"WARNING: Found {map_count} maps in MapInfos.json (v1.4.1 has {EXPECTED_MAP_COUNT}); continuing anyway.")
+
+    return f"{title} ({map_count} maps)", []
 
 
 def decrypt_rpgmv_bytes(raw: bytes, key_bytes: bytes) -> bytes:
@@ -551,15 +562,10 @@ def main() -> int:
         if version_label is None:
             print(
                 "\n".join([
-                    f"ERROR: {src_root} is not a Fear & Hunger release this port supports.",
+                    f"ERROR: {src_root} does not look like a complete Fear & Hunger copy:",
                     *report,
                     "",
-                    "Supported releases:",
-                    *(f"  - {label}" for label in KNOWN_RELEASES),
-                    "",
-                    "The port's shims and AOT patches target those exact files, so another",
-                    "version will most likely fail to build or crash on hardware. If you are",
-                    "porting to a new version deliberately, re-run with --skip-version-check.",
+                    "If you are bundling a modified copy deliberately, re-run with --skip-version-check.",
                 ]),
                 file=sys.stderr,
             )
