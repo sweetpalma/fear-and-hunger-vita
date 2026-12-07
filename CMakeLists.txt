@@ -121,7 +121,7 @@ endif()
 if(VITA)
 	set(VITA_APP_NAME "Fear & Hunger")
 	set(VITA_TITLEID  "FNHV00001")
-	set(VITA_VERSION  "00.80")
+	set(VITA_VERSION  "00.85")
 
 	target_compile_definitions(fear_and_hunger PRIVATE PLATFORM_VITA=1 USE_LIBPNG=1)
 	target_compile_options(fear_and_hunger PRIVATE ${MV_OPT_NATIVE} -ffunction-sections -fdata-sections)
