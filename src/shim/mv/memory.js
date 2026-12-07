@@ -20,40 +20,95 @@
 		phase: 'onload',
 		requires: ['SceneManager'],
 		kind: 'transparent',
-		patches: ['SceneManager.changeScene']
+		patches: [
+			'SceneManager.changeScene',
+			'SceneManager.snapForBackground',
+			'Window_Base.prototype.createContents',
+			'Window.prototype._refreshFrame',
+			'Window.prototype._refreshCursor'
+		]
 	}, function () {
 			function _destroyMutableBitmap(bmp) {
 				if (!bmp) return;
-				// Never destroy file-backed/cached Bitmaps (which have bmp._url)
+				// Never destroy file-backed/cached Bitmaps or shared singletons
 				if (bmp._url) return;
+				if (typeof global.SceneManager !== 'undefined' && bmp === global.SceneManager._backgroundBitmap) return;
+				if (typeof global.ImageManager !== 'undefined' && global.ImageManager._imageCache &&
+					global.ImageManager._imageCache._items && global.ImageManager._imageCache._items.empty &&
+					bmp === global.ImageManager._imageCache._items.empty.bitmap) return;
 				if (bmp.__canvas && bmp.__canvas._id) {
 					__native.canvasDestroy(bmp.__canvas._id);
 					bmp.__canvas._id = 0;
 				}
 			}
 
-			function _destroySceneWindows(node) {
+			function _destroySceneBitmaps(node) {
 				if (!node) return;
-				// RPG Maker MV Window instances own 3 mutable non-URL bitmaps:
-				// _windowBackSprite.bitmap, _windowFrameSprite.bitmap, and contents
+				if (node._bitmap) _destroyMutableBitmap(node._bitmap);
+				// Also check Window sprite refs directly in case any were detached from children.
+				// Note: Window.contents is a getter backed by _windowContentsSprite.bitmap.
 				if (node._isWindow) {
 					if (node._windowBackSprite) _destroyMutableBitmap(node._windowBackSprite._bitmap);
 					if (node._windowFrameSprite) _destroyMutableBitmap(node._windowFrameSprite._bitmap);
-					_destroyMutableBitmap(node._contents);
+					if (node._windowContentsSprite) _destroyMutableBitmap(node._windowContentsSprite._bitmap);
+					if (node._windowCursorSprite) _destroyMutableBitmap(node._windowCursorSprite._bitmap);
+					if (node._dimmerSprite) _destroyMutableBitmap(node._dimmerSprite._bitmap);
+					if (node._backBitmap) _destroyMutableBitmap(node._backBitmap);
 				}
 				var ch = node.children;
 				if (ch && ch.length) {
 					for (var i = 0; i < ch.length; i++) {
-						_destroySceneWindows(ch[i]);
+						_destroySceneBitmaps(ch[i]);
 					}
 				}
 			}
+
+			// Reclaim replaced mutable Window/background bitmaps immediately rather than
+			// waiting for HadesGC (which doesn't see native CanvasPool byte weight).
+			if (typeof global.Window_Base === 'function' && global.Window_Base.prototype.createContents) {
+				var _origCreateContents = global.Window_Base.prototype.createContents;
+				global.Window_Base.prototype.createContents = function() {
+					var prev = this._windowContentsSprite ? this._windowContentsSprite._bitmap : null;
+					_origCreateContents.call(this);
+					var next = this._windowContentsSprite ? this._windowContentsSprite._bitmap : null;
+					if (prev && prev !== next) _destroyMutableBitmap(prev);
+				};
+			}
+			if (typeof global.Window === 'function') {
+				if (global.Window.prototype._refreshFrame) {
+					var _origRefreshFrame = global.Window.prototype._refreshFrame;
+					global.Window.prototype._refreshFrame = function() {
+						var prev = this._windowFrameSprite ? this._windowFrameSprite._bitmap : null;
+						_origRefreshFrame.call(this);
+						var next = this._windowFrameSprite ? this._windowFrameSprite._bitmap : null;
+						if (prev && prev !== next) _destroyMutableBitmap(prev);
+					};
+				}
+				if (global.Window.prototype._refreshCursor) {
+					var _origRefreshCursor = global.Window.prototype._refreshCursor;
+					global.Window.prototype._refreshCursor = function() {
+						var prev = this._windowCursorSprite ? this._windowCursorSprite._bitmap : null;
+						_origRefreshCursor.call(this);
+						var next = this._windowCursorSprite ? this._windowCursorSprite._bitmap : null;
+						if (prev && prev !== next) _destroyMutableBitmap(prev);
+					};
+				}
+			}
+			if (typeof global.SceneManager.snapForBackground === 'function') {
+				var _origSnapBg = global.SceneManager.snapForBackground;
+				global.SceneManager.snapForBackground = function() {
+					var prev = this._backgroundBitmap;
+					_origSnapBg.call(this);
+					if (prev && prev !== this._backgroundBitmap) _destroyMutableBitmap(prev);
+				};
+			}
+
 			// Deterministic Scene Teardown:
 			// In vanilla RPG Maker MV, SceneManager.changeScene() calls this._scene.terminate()
 			// BEFORE overwriting this._scene = this._nextScene, and then immediately calls
 			// this._scene.create() without running GC — meaning the old scene's 35-55 MB of
 			// Window and Spriteset canvases are still alive while the new scene allocates!
-			// Here we deterministically destroy outgoing Window canvases, overwrite this._scene,
+			// Here we deterministically destroy outgoing mutable canvases, overwrite this._scene,
 			// trim ImageCache, and run __native.gc() BEFORE the new scene's create() runs!
 			var _bootTransitions = 0;
 			var _scProf = { active: false, winBack: 0, winFrame: 0, drawText: 0, blt: 0, textCalls: 0, changeEndMs: 0, toName: '' };
@@ -72,7 +127,7 @@
 						this._scene.terminate();
 						this._scene.detachReservation();
 						this._previousClass = this._scene.constructor;
-						_destroySceneWindows(this._scene);
+						_destroySceneBitmaps(this._scene);
 					}
 					var t1 = PROF ? __native.now() : 0;
 					this._scene = this._nextScene;

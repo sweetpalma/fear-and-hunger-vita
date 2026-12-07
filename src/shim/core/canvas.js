@@ -262,7 +262,11 @@
 				}
 				return child;
 			},
-			removeChild: function(c) { return c; },
+			removeChild: function(c) {
+				var i = this.children.indexOf(c);
+				if (i >= 0) this.children.splice(i, 1);
+				return c;
+			},
 			getElementsByTagName: function() { return this.children; },
 			addEventListener: function() {},
 			removeEventListener: function() {},

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
@@ -345,6 +346,7 @@ struct PngMemReader {
 
 struct PngErrCtx {
 	char msg[128];
+	png_bytep* rows;
 };
 
 void png_error_cb(png_structp png_ptr, png_const_charp msg) {
@@ -390,6 +392,7 @@ bool decode_png_libpng(const uint8_t* data, size_t size, int& out_w, int& out_h,
 		return false;
 	}
 	if (setjmp(png_jmpbuf(png))) {
+		std::free(err_ctx.rows);
 		png_destroy_read_struct(&png, &info, nullptr);
 		set_err(err_ctx.msg[0] ? err_ctx.msg : "libpng abort");
 		return false;
@@ -420,11 +423,19 @@ bool decode_png_libpng(const uint8_t* data, size_t size, int& out_w, int& out_h,
 	out_w = static_cast<int>(w);
 	out_h = static_cast<int>(h);
 	out_rgba.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-	std::vector<png_bytep> rows(h);
-	for (png_uint_32 y = 0; y < h; ++y) {
-		rows[y] = out_rgba.data() + static_cast<size_t>(y) * w * 4;
+	// Heap-allocated via err_ctx rather than std::vector so a libpng longjmp doesn't skip unwinding.
+	err_ctx.rows = static_cast<png_bytep*>(std::malloc(static_cast<size_t>(h) * sizeof(png_bytep)));
+	if (!err_ctx.rows) {
+		png_destroy_read_struct(&png, &info, nullptr);
+		set_err("rows malloc failed");
+		return false;
 	}
-	png_read_image(png, rows.data());
+	for (png_uint_32 y = 0; y < h; ++y) {
+		err_ctx.rows[y] = out_rgba.data() + static_cast<size_t>(y) * w * 4;
+	}
+	png_read_image(png, err_ctx.rows);
+	std::free(err_ctx.rows);
+	err_ctx.rows = nullptr;
 	png_destroy_read_struct(&png, &info, nullptr);
 	return true;
 }
